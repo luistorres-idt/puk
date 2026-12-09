@@ -2,6 +2,7 @@ import type {
   BillingClientAccount,
   BillingImportApplyResult,
   BillingImportPreview,
+  BillingSummary,
   ClientEmail,
   CreateInvoice,
   Invoice,
@@ -22,6 +23,7 @@ export interface InvoiceFilterParams {
   invoiceType?: InvoiceType;
   overdueOnly?: boolean;
   search?: string;
+  month?: string;
   page?: number;
   pageSize?: number;
 }
@@ -38,6 +40,11 @@ interface PaginatedApiResponse<T> extends ApiResponse<T> {
   };
 }
 
+export async function getBillingSummary(month?: string): Promise<BillingSummary> {
+  const params = month ? { month } : undefined;
+  return (await api.get<ApiResponse<BillingSummary>>('/billing/summary', { params })).data.data;
+}
+
 export async function listInvoices(
   filters: InvoiceFilterParams = {},
 ): Promise<PaginatedInvoicesResponse> {
@@ -47,6 +54,7 @@ export async function listInvoices(
   if (filters.invoiceType) params.invoiceType = filters.invoiceType;
   if (filters.overdueOnly) params.overdueOnly = 'true';
   if (filters.search?.trim()) params.search = filters.search.trim();
+  if (filters.month) params.month = filters.month;
   if (filters.page) params.page = String(filters.page);
   if (filters.pageSize) params.pageSize = String(filters.pageSize);
 
@@ -99,8 +107,10 @@ export async function deleteInvoicePayment(
   ).data.data;
 }
 
-export async function listBillingClients(): Promise<BillingClientAccount[]> {
-  return (await api.get<ApiResponse<BillingClientAccount[]>>('/billing/clients')).data.data;
+export async function listBillingClients(month?: string): Promise<BillingClientAccount[]> {
+  const params = month ? { month } : undefined;
+  return (await api.get<ApiResponse<BillingClientAccount[]>>('/billing/clients', { params })).data
+    .data;
 }
 
 export async function updateBillingClient(

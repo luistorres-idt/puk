@@ -1,8 +1,11 @@
 import {
   DEFAULT_INVOICE_DUE_DAYS,
   type BillingClientAccount,
+  type BillingClientListQuery,
   type BillingImportApplyResult,
   type BillingImportPreview,
+  type BillingSummary,
+  type BillingSummaryQuery,
   type CreateInvoice,
   type Invoice,
   type InvoiceDetail,
@@ -103,6 +106,81 @@ export class BillingService {
     return this.importService.applyExcel(actorUserId, buffer, fileName);
   }
 
+  public async getSummary(query: BillingSummaryQuery = {}): Promise<BillingSummary> {
+    const now = new Date();
+    const month = query.month ?? formatUtcYearMonth(now);
+    const [yearStr, monthStr] = month.split('-');
+    const year = Number.parseInt(yearStr!, 10);
+    const monthIndex = Number.parseInt(monthStr!, 10) - 1;
+    const monthStartMs = Date.UTC(year, monthIndex, 1, 0, 0, 0, 0);
+    const monthEndMs = Date.UTC(year, monthIndex + 1, 1, 0, 0, 0, 0);
+    const nowMs = now.getTime();
+
+    const records = await this.prisma.invoice.findMany({
+      where: { deletedAt: null },
+      select: {
+        paymentStatus: true,
+        totalAmount: true,
+        dueAt: true,
+        payments: { select: { amount: true, paidAt: true } },
+      },
+    });
+
+    let monthlyDebtCents = 0;
+    let monthlyActiveCount = 0;
+    let monthlyOverdueCount = 0;
+    let monthlyCollectedCents = 0;
+
+    let accumulatedDebtCents = 0;
+    let accumulatedActiveCount = 0;
+    let accumulatedOverdueCount = 0;
+    let accumulatedCollectedCents = 0;
+
+    for (const invoice of records) {
+      const totalCents = toCents(invoice.totalAmount);
+      const paidCents = sumPaymentCents(invoice.payments);
+      const balanceCents = Math.max(0, totalCents - paidCents);
+      const isUnpaid = invoice.paymentStatus === 'UNPAID';
+      const dueMs = invoice.dueAt.getTime();
+      const isOverdue = isUnpaid && dueMs < nowMs;
+      const dueInMonth = dueMs >= monthStartMs && dueMs < monthEndMs;
+
+      accumulatedDebtCents += balanceCents;
+      accumulatedCollectedCents += paidCents;
+      if (isUnpaid) accumulatedActiveCount += 1;
+      if (isOverdue) accumulatedOverdueCount += 1;
+
+      if (dueInMonth) {
+        monthlyDebtCents += balanceCents;
+        if (isUnpaid) monthlyActiveCount += 1;
+        if (isOverdue) monthlyOverdueCount += 1;
+      }
+
+      for (const payment of invoice.payments) {
+        const paidMs = payment.paidAt.getTime();
+        if (paidMs >= monthStartMs && paidMs < monthEndMs) {
+          monthlyCollectedCents += toCents(payment.amount);
+        }
+      }
+    }
+
+    return {
+      month,
+      monthly: {
+        debt: fromCents(monthlyDebtCents),
+        activeInvoicesCount: monthlyActiveCount,
+        overdueInvoicesCount: monthlyOverdueCount,
+        collected: fromCents(monthlyCollectedCents),
+      },
+      accumulated: {
+        debt: fromCents(accumulatedDebtCents),
+        activeInvoicesCount: accumulatedActiveCount,
+        overdueInvoicesCount: accumulatedOverdueCount,
+        collected: fromCents(accumulatedCollectedCents),
+      },
+    };
+  }
+
   public async listInvoices(
     query: InvoiceListQuery = {},
   ): Promise<{ items: Invoice[]; pagination: InvoicePagination }> {
@@ -110,12 +188,29 @@ export class BillingService {
     const search = query.search?.trim();
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 25;
+    const monthRange = query.month ? getUtcMonthRange(query.month) : null;
+    const upperDueAt =
+      monthRange && query.overdueOnly
+        ? new Date(Math.min(monthRange.end.getTime(), now.getTime()))
+        : query.overdueOnly
+          ? now
+          : monthRange
+            ? monthRange.end
+            : undefined;
+    const dueAtFilter: Prisma.DateTimeFilter | undefined =
+      monthRange || upperDueAt
+        ? {
+            ...(monthRange ? { gte: monthRange.start } : {}),
+            ...(upperDueAt ? { lt: upperDueAt } : {}),
+          }
+        : undefined;
     const where: Prisma.InvoiceWhereInput = {
       deletedAt: null,
       ...(query.clientId ? { clientId: query.clientId } : {}),
       ...(query.paymentStatus ? { paymentStatus: query.paymentStatus } : {}),
       ...(query.invoiceType ? { invoiceType: query.invoiceType } : {}),
-      ...(query.overdueOnly ? { paymentStatus: 'UNPAID', dueAt: { lt: now } } : {}),
+      ...(query.overdueOnly ? { paymentStatus: 'UNPAID' } : {}),
+      ...(dueAtFilter ? { dueAt: dueAtFilter } : {}),
       ...(search
         ? {
             OR: [
@@ -442,10 +537,30 @@ export class BillingService {
     );
   }
 
-  public async listClientAccounts(): Promise<BillingClientAccount[]> {
+  public async listClientAccounts(
+    query: BillingClientListQuery = {},
+  ): Promise<BillingClientAccount[]> {
+    const monthRange = query.month ? getUtcMonthRange(query.month) : null;
     const records = await this.prisma.client.findMany({
       orderBy: { name: 'asc' },
-      select: billingClientSelection,
+      select: monthRange
+        ? {
+            ...clientSelection,
+            invoices: {
+              where: {
+                deletedAt: null,
+                dueAt: { gte: monthRange.start, lt: monthRange.end },
+              },
+              select: {
+                invoiceType: true,
+                paymentStatus: true,
+                dueAt: true,
+                totalAmount: true,
+                payments: { select: { amount: true } },
+              },
+            },
+          }
+        : billingClientSelection,
     });
     const now = new Date();
     return records.map((record) => serializeBillingClientAccount(record, now));
@@ -704,6 +819,22 @@ function fromCents(cents: number): number {
 
 function formatDecimal(amount: number): string {
   return amount.toFixed(2);
+}
+
+function formatUtcYearMonth(date: Date): string {
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+}
+
+function getUtcMonthRange(month: string): { start: Date; end: Date } {
+  const [yearStr, monthStr] = month.split('-');
+  const year = Number.parseInt(yearStr!, 10);
+  const monthIndex = Number.parseInt(monthStr!, 10) - 1;
+  return {
+    start: new Date(Date.UTC(year, monthIndex, 1, 0, 0, 0, 0)),
+    end: new Date(Date.UTC(year, monthIndex + 1, 1, 0, 0, 0, 0)),
+  };
 }
 
 function sumPaymentCents(payments: ReadonlyArray<{ amount: unknown }>): number {

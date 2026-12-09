@@ -132,6 +132,12 @@ const positiveQueryInteger = (max: number) =>
     v.maxValue(max),
   );
 
+const yearMonthString = v.pipe(
+  v.string(),
+  v.trim(),
+  v.regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'El mes debe tener el formato YYYY-MM.'),
+);
+
 export const InvoiceListQuerySchema = v.object({
   clientId: v.optional(id),
   paymentStatus: v.optional(InvoicePaymentStatusSchema),
@@ -143,8 +149,13 @@ export const InvoiceListQuerySchema = v.object({
     ),
   ),
   search: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(200))),
+  month: v.optional(yearMonthString),
   page: v.optional(positiveQueryInteger(100_000)),
   pageSize: v.optional(positiveQueryInteger(100)),
+});
+
+export const BillingClientListQuerySchema = v.object({
+  month: v.optional(yearMonthString),
 });
 
 export const InvoicePaginationSchema = v.object({
@@ -242,6 +253,23 @@ export const BillingClientAccountSchema = v.object({
   totalInvoicesCount: v.number(),
 });
 
+export const BillingSummaryQuerySchema = v.object({
+  month: v.optional(yearMonthString),
+});
+
+export const BillingSummaryMetricsSchema = v.object({
+  debt: v.number(),
+  activeInvoicesCount: v.number(),
+  overdueInvoicesCount: v.number(),
+  collected: v.number(),
+});
+
+export const BillingSummarySchema = v.object({
+  month: v.string(),
+  monthly: BillingSummaryMetricsSchema,
+  accumulated: BillingSummaryMetricsSchema,
+});
+
 export const BillingImportKindSchema = v.picklist(['ERP_CLIENTS', 'COLLECTIONS_WORKBOOK']);
 
 export const BILLING_IMPORT_KIND_LABELS: Record<BillingImportKind, string> = {
@@ -294,6 +322,7 @@ export type CreateInvoice = v.InferInput<typeof CreateInvoiceSchema>;
 export type UpdateInvoice = v.InferInput<typeof UpdateInvoiceSchema>;
 export type RecordInvoicePayment = v.InferInput<typeof RecordInvoicePaymentSchema>;
 export type InvoiceListQuery = v.InferOutput<typeof InvoiceListQuerySchema>;
+export type BillingClientListQuery = v.InferOutput<typeof BillingClientListQuerySchema>;
 export type InvoicePagination = v.InferOutput<typeof InvoicePaginationSchema>;
 export type UpdateBillingClientAccount = v.InferInput<typeof UpdateBillingClientAccountSchema>;
 export type InvoicePayment = v.InferOutput<typeof InvoicePaymentSchema>;
@@ -301,6 +330,9 @@ export type InvoiceClientSummary = v.InferOutput<typeof InvoiceClientSummarySche
 export type Invoice = v.InferOutput<typeof InvoiceSchema>;
 export type InvoiceDetail = v.InferOutput<typeof InvoiceDetailSchema>;
 export type BillingClientAccount = v.InferOutput<typeof BillingClientAccountSchema>;
+export type BillingSummaryQuery = v.InferOutput<typeof BillingSummaryQuerySchema>;
+export type BillingSummaryMetrics = v.InferOutput<typeof BillingSummaryMetricsSchema>;
+export type BillingSummary = v.InferOutput<typeof BillingSummarySchema>;
 export type BillingImportKind = v.InferOutput<typeof BillingImportKindSchema>;
 export type BillingImportSummary = v.InferOutput<typeof BillingImportSummarySchema>;
 export type BillingImportSampleChange = v.InferOutput<typeof BillingImportSampleChangeSchema>;

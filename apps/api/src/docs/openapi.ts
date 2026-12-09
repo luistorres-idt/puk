@@ -31,6 +31,7 @@ import {
   UpdateInvoiceSchema,
   RecordInvoicePaymentSchema,
   BillingClientAccountSchema,
+  BillingSummarySchema,
   UpdateBillingClientAccountSchema,
   BillingImportPreviewSchema,
   BillingImportApplyResultSchema,
@@ -64,6 +65,7 @@ const createInvoiceSchema = toJsonSchema(CreateInvoiceSchema, schemaConfig);
 const updateInvoiceSchema = toJsonSchema(UpdateInvoiceSchema, schemaConfig);
 const recordInvoicePaymentSchema = toJsonSchema(RecordInvoicePaymentSchema, schemaConfig);
 const billingClientAccountSchema = toJsonSchema(BillingClientAccountSchema, schemaConfig);
+const billingSummarySchema = toJsonSchema(BillingSummarySchema, schemaConfig);
 const updateBillingClientAccountSchema = toJsonSchema(
   UpdateBillingClientAccountSchema,
   schemaConfig,
@@ -693,6 +695,21 @@ export const openApiDocument = {
             content: { 'application/json': { schema: meOrderAccessResponseSchema } },
           },
           '401': { description: 'Unauthorized' },
+        },
+      },
+    },
+    '/api/v1/billing/summary': {
+      get: {
+        operationId: 'getBillingSummary',
+        summary: 'Get monthly (dueAt/paidAt) and accumulated billing KPIs (ADMIN or BILLING)',
+        responses: {
+          '200': {
+            description: 'Monthly and accumulated billing summary',
+            content: { 'application/json': { schema: billingSummarySchema } },
+          },
+          '400': { description: 'Invalid month format' },
+          '401': { description: 'Unauthorized' },
+          '403': { description: 'Forbidden - requires billing:manage' },
         },
       },
     },

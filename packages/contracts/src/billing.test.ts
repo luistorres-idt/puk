@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as v from 'valibot';
 import {
+  BillingSummaryQuerySchema,
   CreateInvoiceSchema,
   InvoiceListQuerySchema,
   RecordInvoicePaymentSchema,
@@ -157,6 +158,10 @@ describe('billing and extended client contracts', () => {
     });
 
     expect(v.safeParse(InvoiceListQuerySchema, { pageSize: '101' }).success).toBe(false);
+    expect(v.parse(BillingSummaryQuerySchema, { month: ' 2026-12 ' })).toEqual({
+      month: '2026-12',
+    });
+    expect(v.safeParse(BillingSummaryQuerySchema, { month: '2026-13' }).success).toBe(false);
   });
 
   it('accepts rfc and contactName on client updates', () => {
