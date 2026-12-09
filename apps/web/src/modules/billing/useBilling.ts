@@ -3,6 +3,7 @@ import type {
   BillingClientAccount,
   BillingImportApplyResult,
   BillingImportPreview,
+  BillingSummary,
   CreateInvoice,
   Invoice,
   InvoiceDetail,
@@ -15,6 +16,13 @@ import { extractApiErrorMessage } from '@/shared/http/client.js';
 import * as billingApi from './api.js';
 import type { InvoiceFilterParams } from './api.js';
 
+function currentYearMonth(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+}
+
 export function useBilling() {
   const invoices = ref<Invoice[]>([]);
   const invoicesPagination = ref<InvoicePagination>({
@@ -24,9 +32,12 @@ export function useBilling() {
     totalPages: 1,
   });
   const clients = ref<BillingClientAccount[]>([]);
+  const summary = ref<BillingSummary | null>(null);
+  const selectedMonth = ref<string>(currentYearMonth());
   const selectedInvoice = ref<InvoiceDetail | null>(null);
   const loadingInvoices = ref(false);
   const loadingClients = ref(false);
+  const loadingSummary = ref(false);
   const loadingDetail = ref(false);
   const saving = ref(false);
   const importing = ref(false);
@@ -49,11 +60,11 @@ export function useBilling() {
     }
   }
 
-  async function loadClients(): Promise<void> {
+  async function loadClients(month?: string): Promise<void> {
     loadingClients.value = true;
     error.value = null;
     try {
-      clients.value = await billingApi.listBillingClients();
+      clients.value = await billingApi.listBillingClients(month);
     } catch (err) {
       error.value = extractApiErrorMessage(err, 'No se pudieron cargar las cuentas de clientes.');
     } finally {
@@ -61,8 +72,24 @@ export function useBilling() {
     }
   }
 
+  async function loadSummary(month: string = selectedMonth.value): Promise<void> {
+    selectedMonth.value = month;
+    loadingSummary.value = true;
+    try {
+      summary.value = await billingApi.getBillingSummary(month);
+    } catch (err) {
+      error.value = extractApiErrorMessage(err, 'No se pudo cargar el resumen de cobranza.');
+    } finally {
+      loadingSummary.value = false;
+    }
+  }
+
   async function loadAll(filters: InvoiceFilterParams = {}): Promise<void> {
-    await Promise.all([loadInvoices(filters), loadClients()]);
+    await Promise.all([
+      loadInvoices(filters),
+      loadClients(filters.month),
+      loadSummary(selectedMonth.value),
+    ]);
   }
 
   async function openInvoiceDetail(id: string): Promise<boolean> {
@@ -235,9 +262,12 @@ export function useBilling() {
     invoices,
     invoicesPagination,
     clients,
+    summary,
+    selectedMonth,
     selectedInvoice,
     loadingInvoices,
     loadingClients,
+    loadingSummary,
     loadingDetail,
     saving,
     importing,
@@ -247,6 +277,7 @@ export function useBilling() {
     formError,
     loadInvoices,
     loadClients,
+    loadSummary,
     loadAll,
     openInvoiceDetail,
     createInvoice,

@@ -4,6 +4,7 @@ import * as billingApi from './api.js';
 import { useBilling } from './useBilling.js';
 
 vi.mock('./api.js', () => ({
+  getBillingSummary: vi.fn(),
   listInvoices: vi.fn(),
   getInvoice: vi.fn(),
   createInvoice: vi.fn(),
@@ -79,6 +80,11 @@ const billingClient: BillingClientAccount = {
 describe('useBilling composable', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(billingApi.getBillingSummary).mockResolvedValue({
+      month: '2026-12',
+      monthly: { debt: 600, activeInvoicesCount: 1, overdueInvoicesCount: 1, collected: 400 },
+      accumulated: { debt: 600, activeInvoicesCount: 1, overdueInvoicesCount: 1, collected: 400 },
+    });
     vi.mocked(billingApi.listInvoices).mockResolvedValue({
       items: [invoiceSummary],
       pagination: { page: 1, pageSize: 25, total: 1, totalPages: 1 },

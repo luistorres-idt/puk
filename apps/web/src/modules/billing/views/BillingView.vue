@@ -48,9 +48,12 @@ const {
   invoices,
   invoicesPagination,
   clients,
+  summary,
+  selectedMonth,
   selectedInvoice,
   loadingInvoices,
   loadingClients,
+  loadingSummary,
   loadingDetail,
   saving,
   importing,
@@ -103,6 +106,7 @@ const clientPage = ref(1);
 const clientPageSize = 25;
 const invoicePage = ref(1);
 const invoicePageSize = ref(25);
+const filterListsByMonth = ref(true);
 
 const showInvoiceModal = ref(false);
 const editingInvoiceId = ref<string | null>(null);
@@ -189,18 +193,71 @@ const accountStatusOptions = (
   value: key,
 }));
 
-const totalDebtSummary = computed(() =>
-  clients.value.reduce((sum, item) => sum + item.totalDebt, 0),
+const monthlySummary = computed(
+  () =>
+    summary.value?.monthly ?? {
+      debt: 0,
+      activeInvoicesCount: 0,
+      overdueInvoicesCount: 0,
+      collected: 0,
+    },
 );
-const totalCollectedSummary = computed(() =>
-  clients.value.reduce((sum, item) => sum + item.totalPaid, 0),
+
+const accumulatedSummary = computed(
+  () =>
+    summary.value?.accumulated ?? {
+      debt: clients.value.reduce((sum, item) => sum + item.totalDebt, 0),
+      activeInvoicesCount: clients.value.reduce((sum, item) => sum + item.activeInvoicesCount, 0),
+      overdueInvoicesCount: clients.value.reduce((sum, item) => sum + item.overdueInvoicesCount, 0),
+      collected: clients.value.reduce((sum, item) => sum + item.totalPaid, 0),
+    },
 );
-const activeUnpaidCount = computed(() =>
-  clients.value.reduce((sum, item) => sum + item.activeInvoicesCount, 0),
-);
-const overdueCount = computed(() =>
-  clients.value.reduce((sum, item) => sum + item.overdueInvoicesCount, 0),
-);
+
+const currentCalendarMonth = computed(() => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+});
+
+const selectedMonthLabel = computed(() => {
+  const [yearStr, monthStr] = selectedMonth.value.split('-');
+  const year = Number.parseInt(yearStr ?? '2026', 10);
+  const monthIndex = Number.parseInt(monthStr ?? '1', 10) - 1;
+  const label = new Intl.DateTimeFormat('es-MX', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(Date.UTC(year, monthIndex, 1)));
+  return label.charAt(0).toUpperCase() + label.slice(1);
+});
+
+async function shiftSummaryMonth(delta: number): Promise<void> {
+  const [yearStr, monthStr] = selectedMonth.value.split('-');
+  const year = Number.parseInt(yearStr ?? '2026', 10);
+  const monthIndex = Number.parseInt(monthStr ?? '1', 10) - 1;
+  const target = new Date(Date.UTC(year, monthIndex + delta, 1));
+  const nextMonth = `${target.getUTCFullYear()}-${String(target.getUTCMonth() + 1).padStart(2, '0')}`;
+  selectedMonth.value = nextMonth;
+  invoicePage.value = 1;
+  clientPage.value = 1;
+  await loadAll(currentFilterParams());
+  await refreshExpandedClients();
+}
+
+async function resetSummaryToCurrentMonth(): Promise<void> {
+  selectedMonth.value = currentCalendarMonth.value;
+  invoicePage.value = 1;
+  clientPage.value = 1;
+  await loadAll(currentFilterParams());
+  await refreshExpandedClients();
+}
+
+async function toggleFilterListsByMonth(): Promise<void> {
+  filterListsByMonth.value = !filterListsByMonth.value;
+  invoicePage.value = 1;
+  clientPage.value = 1;
+  await loadAll(currentFilterParams());
+  await refreshExpandedClients();
+}
 
 const collectionFocusCounts = computed(() => ({
   with_debt: clients.value.filter((c) => c.totalDebt > 0).length,
@@ -281,6 +338,7 @@ async function refreshClientUnpaidInvoices(clientId: string): Promise<void> {
     const result = await billingApi.listInvoices({
       clientId,
       paymentStatus: 'UNPAID',
+      ...(filterListsByMonth.value ? { month: selectedMonth.value } : {}),
       page: 1,
       pageSize: 100,
     });
@@ -332,6 +390,7 @@ function currentFilterParams(): InvoiceFilterParams {
     ...(invoiceFilters.paymentStatus ? { paymentStatus: invoiceFilters.paymentStatus } : {}),
     ...(invoiceFilters.invoiceType ? { invoiceType: invoiceFilters.invoiceType } : {}),
     ...(invoiceFilters.overdueOnly ? { overdueOnly: true } : {}),
+    ...(filterListsByMonth.value ? { month: selectedMonth.value } : {}),
     page: invoicePage.value,
     pageSize: invoicePageSize.value,
   };
@@ -630,25 +689,88 @@ onMounted(() => {
         </div>
       </n-alert>
 
-      <div data-tour="billing-summary" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <n-card size="small" class="shadow-sm">
-          <p class="text-xs font-medium text-slate-500">Deuda total por cobrar</p>
-          <p class="mt-1 text-xl font-bold text-rose-700">{{ formatMoney(totalDebtSummary) }}</p>
-        </n-card>
-        <n-card size="small" class="shadow-sm">
-          <p class="text-xs font-medium text-slate-500">Facturas activas (no pagadas)</p>
-          <p class="mt-1 text-xl font-bold text-slate-900">{{ activeUnpaidCount }}</p>
-        </n-card>
-        <n-card size="small" class="shadow-sm">
-          <p class="text-xs font-medium text-slate-500">Facturas vencidas</p>
-          <p class="mt-1 text-xl font-bold text-amber-700">{{ overdueCount }}</p>
-        </n-card>
-        <n-card size="small" class="shadow-sm">
-          <p class="text-xs font-medium text-slate-500">Total pagado</p>
-          <p class="mt-1 text-xl font-bold text-emerald-700">
-            {{ formatMoney(totalCollectedSummary) }}
-          </p>
-        </n-card>
+      <div data-tour="billing-summary" class="space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold text-slate-900">
+              Resumen de {{ selectedMonthLabel }}
+            </h2>
+            <p class="text-xs text-slate-500">
+              Facturas con vencimiento en el mes y cobros registrados durante el mes.
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <n-button
+              size="tiny"
+              :type="filterListsByMonth ? 'primary' : 'default'"
+              :secondary="!filterListsByMonth"
+              :disabled="loadingSummary || loadingInvoices || loadingClients"
+              @click="toggleFilterListsByMonth"
+            >
+              {{ filterListsByMonth ? 'Listas: solo este mes' : 'Listas: todo el histórico' }}
+            </n-button>
+            <n-button
+              size="tiny"
+              secondary
+              :disabled="loadingSummary || loadingInvoices || loadingClients"
+              aria-label="Mes anterior"
+              @click="shiftSummaryMonth(-1)"
+            >
+              ‹
+            </n-button>
+            <n-button
+              size="tiny"
+              secondary
+              :disabled="
+                loadingSummary ||
+                loadingInvoices ||
+                loadingClients ||
+                selectedMonth === currentCalendarMonth
+              "
+              @click="resetSummaryToCurrentMonth"
+            >
+              Mes actual
+            </n-button>
+            <n-button
+              size="tiny"
+              secondary
+              :disabled="loadingSummary || loadingInvoices || loadingClients"
+              aria-label="Mes siguiente"
+              @click="shiftSummaryMonth(1)"
+            >
+              ›
+            </n-button>
+          </div>
+        </div>
+
+        <n-spin :show="loadingSummary">
+          <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <n-card size="small" class="shadow-sm">
+              <p class="text-xs font-medium text-slate-500">Por cobrar del mes</p>
+              <p class="mt-1 text-xl font-bold text-rose-700">
+                {{ formatMoney(monthlySummary.debt) }}
+              </p>
+            </n-card>
+            <n-card size="small" class="shadow-sm">
+              <p class="text-xs font-medium text-slate-500">Facturas activas del mes</p>
+              <p class="mt-1 text-xl font-bold text-slate-900">
+                {{ monthlySummary.activeInvoicesCount }}
+              </p>
+            </n-card>
+            <n-card size="small" class="shadow-sm">
+              <p class="text-xs font-medium text-slate-500">Vencidas del mes</p>
+              <p class="mt-1 text-xl font-bold text-amber-700">
+                {{ monthlySummary.overdueInvoicesCount }}
+              </p>
+            </n-card>
+            <n-card size="small" class="shadow-sm">
+              <p class="text-xs font-medium text-slate-500">Cobrado en el mes</p>
+              <p class="mt-1 text-xl font-bold text-emerald-700">
+                {{ formatMoney(monthlySummary.collected) }}
+              </p>
+            </n-card>
+          </div>
+        </n-spin>
       </div>
 
       <n-card data-tour="billing-tabs" class="shadow-sm">
@@ -1099,6 +1221,44 @@ onMounted(() => {
             </n-spin>
           </n-tab-pane>
         </n-tabs>
+      </n-card>
+
+      <n-card size="small" class="shadow-sm">
+        <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold text-slate-900">Acumulado histórico</h2>
+            <p class="text-xs text-slate-500">
+              Totales globales de toda la cartera registrada (incluye adeudos y pagos de meses
+              anteriores).
+            </p>
+          </div>
+        </div>
+        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div class="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+            <p class="text-xs font-medium text-slate-500">Deuda total acumulada</p>
+            <p class="mt-1 text-lg font-bold text-rose-700">
+              {{ formatMoney(accumulatedSummary.debt) }}
+            </p>
+          </div>
+          <div class="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+            <p class="text-xs font-medium text-slate-500">Facturas activas totales</p>
+            <p class="mt-1 text-lg font-bold text-slate-900">
+              {{ accumulatedSummary.activeInvoicesCount }}
+            </p>
+          </div>
+          <div class="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+            <p class="text-xs font-medium text-slate-500">Facturas vencidas totales</p>
+            <p class="mt-1 text-lg font-bold text-amber-700">
+              {{ accumulatedSummary.overdueInvoicesCount }}
+            </p>
+          </div>
+          <div class="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+            <p class="text-xs font-medium text-slate-500">Total histórico cobrado</p>
+            <p class="mt-1 text-lg font-bold text-emerald-700">
+              {{ formatMoney(accumulatedSummary.collected) }}
+            </p>
+          </div>
+        </div>
       </n-card>
 
       <!-- Modal Crear / Editar Factura -->
