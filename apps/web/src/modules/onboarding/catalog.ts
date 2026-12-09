@@ -254,12 +254,12 @@ export function buildTour(user: SessionUser, context: TourContext): Tour {
   } else if (context.page === 'billing' && canAccessBilling) {
     tour.title = 'Facturación y Cobranza';
     tour.description =
-      'Registra facturas, lleva el historial de abonos y controla el estatus de cuenta de cada cliente. Esta guía no guarda ni cambia datos.';
+      'Gestiona la bandeja de cobranza por cliente, registra pagos e importa archivos Excel del ERP. Esta guía no guarda ni cambia datos.';
     tour.steps.push(
       step(
         'billing-actions',
-        'Registra nuevas facturas',
-        'Usa Nueva factura para capturar folio, cliente, tipo, total y vencimiento (20 días por defecto, ajustable).',
+        'Importa Excel o registra facturas',
+        'Usa Importar Excel para cargar clientes del ERP o conciliar cobranza con vista previa, o Nueva factura para capturar una factura manual (+25 días por defecto).',
       ),
       step(
         'billing-summary',
@@ -268,8 +268,8 @@ export function buildTour(user: SessionUser, context: TourContext): Tour {
       ),
       step(
         'billing-tabs',
-        'Facturas y cuentas de clientes',
-        'En Facturas registra o elimina abonos (el estatus Pagada/No pagada se actualiza solo). En Cuentas de clientes ajusta estatus, contacto, razón social y promesa de pago.',
+        'Bandeja de cobranza y facturas',
+        'En Bandeja de cobranza filtra clientes con adeudo, vencidos o suspendidos y expande cada cliente para cobrar sus facturas pendientes. En Todas las facturas busca por folio.',
       ),
     );
   } else if (context.page === 'technical-reports' && canAccessBilling) {

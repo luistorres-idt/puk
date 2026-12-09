@@ -25,6 +25,7 @@ import {
   NInput,
   NInputNumber,
   NModal,
+  NPagination,
   NPopconfirm,
   NSelect,
   NSpin,
@@ -35,7 +36,9 @@ import {
   useMessage,
 } from 'naive-ui';
 import AppLayout from '@/shared/layouts/AppLayout.vue';
+import BillingImportModal from '../components/BillingImportModal.vue';
 import { useBilling } from '../useBilling.js';
+import * as billingApi from '../api.js';
 import type { InvoiceFilterParams } from '../api.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -43,12 +46,16 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const message = useMessage();
 const {
   invoices,
+  invoicesPagination,
   clients,
   selectedInvoice,
   loadingInvoices,
   loadingClients,
   loadingDetail,
   saving,
+  importing,
+  importPreview,
+  importError,
   error,
   formError,
   loadAll,
@@ -62,9 +69,19 @@ const {
   updateClientAccount,
   addClientEmail,
   removeClientEmail,
+  clearImportPreview,
+  previewExcelImport,
+  applyExcelImport,
 } = useBilling();
 
-const activeTab = ref<'invoices' | 'clients'>('invoices');
+type CollectionFocus = 'with_debt' | 'overdue' | 'suspended' | 'promise' | 'all';
+
+const activeTab = ref<'collections' | 'invoices'>('collections');
+const collectionFocus = ref<CollectionFocus>('with_debt');
+const expandedClientIds = ref<Set<string>>(new Set());
+const clientUnpaidInvoices = ref<Record<string, Invoice[]>>({});
+const loadingExpandedClientId = ref<string | null>(null);
+const showImportModal = ref(false);
 
 const invoiceFilters = reactive<{
   search: string;
@@ -82,6 +99,10 @@ const invoiceFilters = reactive<{
 
 const clientSearch = ref('');
 const clientStatusFilter = ref<ClientAccountStatus | null>(null);
+const clientPage = ref(1);
+const clientPageSize = 25;
+const invoicePage = ref(1);
+const invoicePageSize = ref(25);
 
 const showInvoiceModal = ref(false);
 const editingInvoiceId = ref<string | null>(null);
@@ -123,13 +144,17 @@ const newContactEmail = ref('');
 const clientForm = reactive<{
   accountStatus: ClientAccountStatus;
   legalName: string;
+  rfc: string;
   platformClient: string;
+  contactName: string;
   contactPhone: string;
   paymentPromiseDate: number | null;
 }>({
   accountStatus: 'ACTIVE',
   legalName: '',
+  rfc: '',
   platformClient: '',
+  contactName: '',
   contactPhone: '',
   paymentPromiseDate: null,
 });
@@ -165,32 +190,130 @@ const accountStatusOptions = (
 }));
 
 const totalDebtSummary = computed(() =>
-  invoices.value.reduce((sum, item) => sum + item.balanceDue, 0),
+  clients.value.reduce((sum, item) => sum + item.totalDebt, 0),
 );
 const totalCollectedSummary = computed(() =>
-  invoices.value.reduce((sum, item) => sum + item.paidAmount, 0),
+  clients.value.reduce((sum, item) => sum + item.totalPaid, 0),
 );
-const activeUnpaidCount = computed(
-  () => invoices.value.filter((item) => item.paymentStatus === 'UNPAID').length,
+const activeUnpaidCount = computed(() =>
+  clients.value.reduce((sum, item) => sum + item.activeInvoicesCount, 0),
 );
-const overdueCount = computed(() => invoices.value.filter((item) => item.isOverdue).length);
+const overdueCount = computed(() =>
+  clients.value.reduce((sum, item) => sum + item.overdueInvoicesCount, 0),
+);
+
+const collectionFocusCounts = computed(() => ({
+  with_debt: clients.value.filter((c) => c.totalDebt > 0).length,
+  overdue: clients.value.filter((c) => c.overdueInvoicesCount > 0).length,
+  suspended: clients.value.filter((c) => c.accountStatus === 'SUSPENDED').length,
+  promise: clients.value.filter((c) => c.accountStatus === 'PAYMENT_PROMISE').length,
+  all: clients.value.length,
+}));
 
 const filteredClients = computed(() => {
   const query = clientSearch.value.trim().toLowerCase();
-  return clients.value.filter((client) => {
-    if (clientStatusFilter.value && client.accountStatus !== clientStatusFilter.value) {
-      return false;
-    }
-    if (!query) return true;
-    return (
-      client.name.toLowerCase().includes(query) ||
-      (client.legalName?.toLowerCase().includes(query) ?? false) ||
-      (client.platformClient?.toLowerCase().includes(query) ?? false) ||
-      (client.contactPhone?.toLowerCase().includes(query) ?? false) ||
-      client.emails.some((item) => item.email.toLowerCase().includes(query))
-    );
-  });
+  return clients.value
+    .filter((client) => {
+      if (collectionFocus.value === 'with_debt' && client.totalDebt <= 0) return false;
+      if (collectionFocus.value === 'overdue' && client.overdueInvoicesCount <= 0) return false;
+      if (collectionFocus.value === 'suspended' && client.accountStatus !== 'SUSPENDED') {
+        return false;
+      }
+      if (collectionFocus.value === 'promise' && client.accountStatus !== 'PAYMENT_PROMISE') {
+        return false;
+      }
+      if (clientStatusFilter.value && client.accountStatus !== clientStatusFilter.value) {
+        return false;
+      }
+      if (!query) return true;
+      return (
+        client.name.toLowerCase().includes(query) ||
+        (client.legalName?.toLowerCase().includes(query) ?? false) ||
+        (client.rfc?.toLowerCase().includes(query) ?? false) ||
+        (client.platformClient?.toLowerCase().includes(query) ?? false) ||
+        (client.contactName?.toLowerCase().includes(query) ?? false) ||
+        (client.contactPhone?.toLowerCase().includes(query) ?? false) ||
+        client.emails.some((item) => item.email.toLowerCase().includes(query))
+      );
+    })
+    .sort((a, b) => b.totalDebt - a.totalDebt || a.name.localeCompare(b.name));
 });
+
+const paginatedClients = computed(() => {
+  const start = (clientPage.value - 1) * clientPageSize;
+  return filteredClients.value.slice(start, start + clientPageSize);
+});
+
+watch([collectionFocus, clientSearch, clientStatusFilter], () => {
+  clientPage.value = 1;
+});
+
+watch(
+  () => invoicesPagination.value.page,
+  (nextPage) => {
+    if (invoicePage.value !== nextPage) invoicePage.value = nextPage;
+  },
+);
+
+watch(
+  () => filteredClients.value.length,
+  (total) => {
+    const maxPage = Math.max(1, Math.ceil(total / clientPageSize));
+    if (clientPage.value > maxPage) clientPage.value = maxPage;
+  },
+);
+
+async function toggleClientExpanded(clientId: string): Promise<void> {
+  const next = new Set(expandedClientIds.value);
+  if (next.has(clientId)) {
+    next.delete(clientId);
+    expandedClientIds.value = next;
+    return;
+  }
+  next.add(clientId);
+  expandedClientIds.value = next;
+  await refreshClientUnpaidInvoices(clientId);
+}
+
+async function refreshClientUnpaidInvoices(clientId: string): Promise<void> {
+  loadingExpandedClientId.value = clientId;
+  try {
+    const result = await billingApi.listInvoices({
+      clientId,
+      paymentStatus: 'UNPAID',
+      page: 1,
+      pageSize: 100,
+    });
+    clientUnpaidInvoices.value = {
+      ...clientUnpaidInvoices.value,
+      [clientId]: result.items,
+    };
+  } finally {
+    if (loadingExpandedClientId.value === clientId) {
+      loadingExpandedClientId.value = null;
+    }
+  }
+}
+
+async function refreshExpandedClients(): Promise<void> {
+  const ids = Array.from(expandedClientIds.value);
+  await Promise.all(ids.map((id) => refreshClientUnpaidInvoices(id)));
+}
+
+async function handleImportPreview(file: File): Promise<void> {
+  await previewExcelImport(file);
+}
+
+async function handleImportApply(file: File): Promise<void> {
+  const result = await applyExcelImport(file, currentFilterParams());
+  if (result) {
+    showImportModal.value = false;
+    await refreshExpandedClients();
+    message.success(
+      `Importación completada: ${result.summary.clientsToCreate} clientes nuevos, ${result.summary.invoicesToCreate} facturas nuevas y ${result.summary.paymentsToRecord} pagos registrados.`,
+    );
+  }
+}
 
 watch(
   () => invoiceForm.issuedAt,
@@ -209,10 +332,13 @@ function currentFilterParams(): InvoiceFilterParams {
     ...(invoiceFilters.paymentStatus ? { paymentStatus: invoiceFilters.paymentStatus } : {}),
     ...(invoiceFilters.invoiceType ? { invoiceType: invoiceFilters.invoiceType } : {}),
     ...(invoiceFilters.overdueOnly ? { overdueOnly: true } : {}),
+    page: invoicePage.value,
+    pageSize: invoicePageSize.value,
   };
 }
 
 async function applyInvoiceFilters(): Promise<void> {
+  invoicePage.value = 1;
   await loadInvoices(currentFilterParams());
 }
 
@@ -222,15 +348,27 @@ async function clearInvoiceFilters(): Promise<void> {
   invoiceFilters.paymentStatus = null;
   invoiceFilters.invoiceType = null;
   invoiceFilters.overdueOnly = false;
-  await loadInvoices({});
+  invoicePage.value = 1;
+  await loadInvoices(currentFilterParams());
 }
 
-function openCreateInvoice(): void {
+async function handleInvoicePageChange(page: number): Promise<void> {
+  invoicePage.value = page;
+  await loadInvoices(currentFilterParams());
+}
+
+async function handleInvoicePageSizeChange(pageSize: number): Promise<void> {
+  invoicePageSize.value = pageSize;
+  invoicePage.value = 1;
+  await loadInvoices(currentFilterParams());
+}
+
+function openCreateInvoice(preselectedClientId: string | null = null): void {
   const today = startOfTodayTimestamp();
   editingInvoiceId.value = null;
   dueDateTouched.value = false;
   invoiceForm.folio = '';
-  invoiceForm.clientId = null;
+  invoiceForm.clientId = preselectedClientId;
   invoiceForm.invoiceType = null;
   invoiceForm.totalAmount = null;
   invoiceForm.issuedAt = today;
@@ -289,12 +427,14 @@ async function submitInvoice(): Promise<void> {
 
   if (result) {
     showInvoiceModal.value = false;
+    await refreshExpandedClients();
     message.success(editingInvoiceId.value ? 'Factura actualizada.' : 'Factura registrada.');
   }
 }
 
 async function handleDeleteInvoice(id: string): Promise<void> {
   if (await deleteInvoice(id, currentFilterParams())) {
+    await refreshExpandedClients();
     message.success('Factura eliminada.');
   }
 }
@@ -334,6 +474,7 @@ async function submitPayment(): Promise<void> {
 
   if (updated) {
     resetPaymentForm(updated.balanceDue);
+    await refreshExpandedClients();
     message.success(
       updated.paymentStatus === 'PAID'
         ? 'Pago registrado. La factura pasó automáticamente a Pagada.'
@@ -347,6 +488,7 @@ async function handleDeletePayment(paymentId: string): Promise<void> {
   const updated = await deletePayment(selectedInvoice.value.id, paymentId, currentFilterParams());
   if (updated) {
     resetPaymentForm(updated.balanceDue);
+    await refreshExpandedClients();
     message.success('Pago eliminado y saldo recalculado.');
   }
 }
@@ -355,7 +497,9 @@ function openEditClient(client: BillingClientAccount): void {
   editingClientId.value = client.id;
   clientForm.accountStatus = client.accountStatus;
   clientForm.legalName = client.legalName ?? '';
+  clientForm.rfc = client.rfc ?? '';
   clientForm.platformClient = client.platformClient ?? '';
+  clientForm.contactName = client.contactName ?? '';
   clientForm.contactPhone = client.contactPhone ?? '';
   clientForm.paymentPromiseDate = client.paymentPromiseDate
     ? Date.parse(client.paymentPromiseDate)
@@ -376,7 +520,9 @@ async function submitClientAccount(): Promise<void> {
   const updated = await updateClientAccount(editingClientId.value, {
     accountStatus: clientForm.accountStatus,
     legalName: clientForm.legalName.trim() || null,
+    rfc: clientForm.rfc.trim() || null,
     platformClient: clientForm.platformClient.trim() || null,
+    contactName: clientForm.contactName.trim() || null,
     contactPhone: clientForm.contactPhone.trim() || null,
     paymentPromiseDate:
       clientForm.paymentPromiseDate !== null
@@ -445,7 +591,7 @@ function startOfTodayTimestamp(): number {
 }
 
 onMounted(() => {
-  void loadAll();
+  void loadAll(currentFilterParams());
 });
 </script>
 
@@ -468,7 +614,10 @@ onMounted(() => {
           >
             Actualizar
           </n-button>
-          <n-button type="primary" size="small" @click="openCreateInvoice">
+          <n-button secondary type="info" size="small" @click="showImportModal = true">
+            Importar Excel
+          </n-button>
+          <n-button type="primary" size="small" @click="openCreateInvoice()">
             Nueva factura
           </n-button>
         </div>
@@ -504,7 +653,295 @@ onMounted(() => {
 
       <n-card data-tour="billing-tabs" class="shadow-sm">
         <n-tabs v-model:value="activeTab" type="line" animated>
-          <n-tab-pane name="invoices" :tab="`Facturas (${invoices.length})`">
+          <n-tab-pane
+            name="collections"
+            :tab="`Bandeja de cobranza (${collectionFocusCounts.with_debt})`"
+          >
+            <div class="mb-4 space-y-3">
+              <div class="flex flex-wrap items-center gap-2">
+                <n-button
+                  size="small"
+                  :type="collectionFocus === 'with_debt' ? 'primary' : 'default'"
+                  :secondary="collectionFocus !== 'with_debt'"
+                  @click="collectionFocus = 'with_debt'"
+                >
+                  Con adeudo ({{ collectionFocusCounts.with_debt }})
+                </n-button>
+                <n-button
+                  size="small"
+                  :type="collectionFocus === 'overdue' ? 'error' : 'default'"
+                  :secondary="collectionFocus !== 'overdue'"
+                  @click="collectionFocus = 'overdue'"
+                >
+                  Vencidas ({{ collectionFocusCounts.overdue }})
+                </n-button>
+                <n-button
+                  size="small"
+                  :type="collectionFocus === 'suspended' ? 'warning' : 'default'"
+                  :secondary="collectionFocus !== 'suspended'"
+                  @click="collectionFocus = 'suspended'"
+                >
+                  Suspendidos ({{ collectionFocusCounts.suspended }})
+                </n-button>
+                <n-button
+                  size="small"
+                  :type="collectionFocus === 'promise' ? 'info' : 'default'"
+                  :secondary="collectionFocus !== 'promise'"
+                  @click="collectionFocus = 'promise'"
+                >
+                  Promesa ({{ collectionFocusCounts.promise }})
+                </n-button>
+                <n-button
+                  size="small"
+                  :type="collectionFocus === 'all' ? 'primary' : 'default'"
+                  :secondary="collectionFocus !== 'all'"
+                  @click="collectionFocus = 'all'"
+                >
+                  Todos ({{ collectionFocusCounts.all }})
+                </n-button>
+              </div>
+
+              <div class="flex flex-col gap-3 sm:flex-row">
+                <n-input
+                  v-model:value="clientSearch"
+                  clearable
+                  size="small"
+                  class="sm:max-w-md"
+                  placeholder="Buscar razón social, RFC, plataforma, contacto o correo"
+                />
+                <n-select
+                  v-model:value="clientStatusFilter"
+                  clearable
+                  size="small"
+                  class="sm:max-w-xs"
+                  :options="accountStatusOptions"
+                  placeholder="Estatus de cuenta"
+                />
+              </div>
+            </div>
+
+            <n-spin :show="loadingClients">
+              <n-empty
+                v-if="!filteredClients.length && !loadingClients"
+                description="No hay clientes que coincidan con el filtro seleccionado."
+              />
+              <div v-else class="divide-y divide-slate-100 rounded-lg border border-slate-200">
+                <div v-for="client in paginatedClients" :key="client.id" class="bg-white">
+                  <div
+                    class="flex flex-col gap-3 p-4 transition-colors hover:bg-slate-50 lg:flex-row lg:items-center lg:justify-between"
+                  >
+                    <div class="flex min-w-0 flex-1 items-start gap-3">
+                      <n-button
+                        size="tiny"
+                        quaternary
+                        :disabled="client.activeInvoicesCount === 0"
+                        :aria-label="`Ver facturas pendientes de ${client.name}`"
+                        @click="toggleClientExpanded(client.id)"
+                      >
+                        {{ expandedClientIds.has(client.id) ? '▾' : '▸' }}
+                      </n-button>
+                      <div class="min-w-0 flex-1 space-y-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <span class="font-semibold text-slate-900">{{ client.name }}</span>
+                          <n-tag
+                            v-if="client.platformClient"
+                            size="tiny"
+                            :bordered="false"
+                            type="info"
+                          >
+                            {{ client.platformClient }}
+                          </n-tag>
+                          <n-tag
+                            size="small"
+                            round
+                            :type="accountStatusTagType(client.accountStatus)"
+                          >
+                            {{ CLIENT_ACCOUNT_STATUS_LABELS[client.accountStatus] }}
+                          </n-tag>
+                          <n-tag
+                            v-if="client.oldestOverdueDays"
+                            size="small"
+                            round
+                            type="error"
+                          >
+                            {{ client.oldestOverdueDays }} d vencida
+                          </n-tag>
+                        </div>
+
+                        <div class="flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-slate-600">
+                          <span v-if="client.rfc">
+                            <span class="text-slate-400">RFC:</span> {{ client.rfc }}
+                          </span>
+                          <span v-if="client.contactName">
+                            <span class="text-slate-400">Contacto:</span> {{ client.contactName }}
+                          </span>
+                          <span v-if="client.contactPhone">
+                            <span class="text-slate-400">Tel:</span> {{ client.contactPhone }}
+                          </span>
+                          <span v-if="client.emails.length">
+                            <span class="text-slate-400">Correo:</span>
+                            {{ client.emails.map((m) => m.email).join(', ') }}
+                          </span>
+                        </div>
+
+                        <div class="flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-slate-500">
+                          <span v-if="client.activeInvoicesCount > 0">
+                            {{ client.activeInvoicesCount }} pendiente(s)
+                            <template
+                              v-if="
+                                client.monthlyUnpaidCount > 0 ||
+                                client.technicalServiceUnpaidCount > 0
+                              "
+                            >
+                              · {{ client.monthlyUnpaidCount }} Mensualidad /
+                              {{ client.technicalServiceUnpaidCount }} Serv. Técnico
+                            </template>
+                          </span>
+                          <span v-else>Sin facturas pendientes ({{ client.totalInvoicesCount }} totales)</span>
+                          <span v-if="client.paymentPromiseDate" class="font-medium text-amber-700">
+                            Promesa: {{ formatDate(client.paymentPromiseDate) }}
+                          </span>
+                          <span v-if="client.suspendedAt" class="font-medium text-rose-700">
+                            Suspendido: {{ formatDate(client.suspendedAt) }}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="flex flex-wrap items-center justify-between gap-3 lg:justify-end">
+                      <div class="text-right">
+                        <div
+                          class="text-base font-bold"
+                          :class="client.totalDebt > 0 ? 'text-rose-700' : 'text-emerald-700'"
+                        >
+                          {{ formatMoney(client.totalDebt) }}
+                        </div>
+                        <div v-if="client.overdueDebt > 0" class="text-[11px] text-amber-700">
+                          Vencido: {{ formatMoney(client.overdueDebt) }}
+                        </div>
+                      </div>
+
+                      <div class="flex flex-wrap gap-1.5">
+                        <n-button
+                          v-if="client.activeInvoicesCount > 0"
+                          size="small"
+                          type="primary"
+                          secondary
+                          @click="toggleClientExpanded(client.id)"
+                        >
+                          {{ expandedClientIds.has(client.id) ? 'Ocultar' : 'Ver facturas' }}
+                        </n-button>
+                        <n-button size="small" secondary @click="openEditClient(client)">
+                          Editar cuenta
+                        </n-button>
+                        <n-button size="small" quaternary @click="openCreateInvoice(client.id)">
+                          + Factura
+                        </n-button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    v-if="expandedClientIds.has(client.id)"
+                    class="border-t border-slate-200 bg-slate-50/70 px-4 py-3"
+                  >
+                    <n-spin :show="loadingExpandedClientId === client.id">
+                      <div
+                        v-if="(clientUnpaidInvoices[client.id] ?? []).length === 0"
+                        class="text-xs text-slate-500"
+                      >
+                        No hay facturas pendientes para este cliente.
+                      </div>
+                      <div v-else class="overflow-x-auto">
+                        <n-table :bordered="false" size="small" class="min-w-[760px]">
+                          <thead>
+                            <tr>
+                              <th>Folio</th>
+                              <th>Tipo</th>
+                              <th>Facturación</th>
+                              <th>Vencimiento</th>
+                              <th class="text-right">Total</th>
+                              <th class="text-right">Pagado</th>
+                              <th class="text-right">Saldo</th>
+                              <th class="text-right">Acciones</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr
+                              v-for="inv in clientUnpaidInvoices[client.id]"
+                              :key="inv.id"
+                            >
+                              <td class="font-semibold">{{ inv.folio }}</td>
+                              <td>
+                                {{
+                                  inv.invoiceType
+                                    ? INVOICE_TYPE_LABELS[inv.invoiceType]
+                                    : inv.notes || 'Sin especificar'
+                                }}
+                              </td>
+                              <td>{{ formatDate(inv.issuedAt) }}</td>
+                              <td>
+                                <span :class="inv.isOverdue ? 'font-medium text-rose-700' : ''">
+                                  {{ formatDate(inv.dueAt) }}
+                                </span>
+                                <n-tag
+                                  v-if="inv.isOverdue"
+                                  size="tiny"
+                                  round
+                                  type="error"
+                                  class="ml-1"
+                                >
+                                  Vencida
+                                </n-tag>
+                              </td>
+                              <td class="text-right">{{ formatMoney(inv.totalAmount) }}</td>
+                              <td class="text-right text-emerald-700">
+                                {{ formatMoney(inv.paidAmount) }}
+                              </td>
+                              <td class="text-right font-semibold text-rose-700">
+                                {{ formatMoney(inv.balanceDue) }}
+                              </td>
+                              <td class="text-right">
+                                <n-button
+                                  size="tiny"
+                                  type="primary"
+                                  @click="openPayments(inv)"
+                                >
+                                  Cobrar
+                                </n-button>
+                              </td>
+                            </tr>
+                          </tbody>
+                        </n-table>
+                      </div>
+                    </n-spin>
+                  </div>
+                </div>
+              </div>
+              <div
+                v-if="filteredClients.length > clientPageSize"
+                class="mt-4 flex flex-wrap items-center justify-between gap-2"
+              >
+                <span class="text-xs text-slate-500">
+                  Mostrando {{ (clientPage - 1) * clientPageSize + 1 }}–{{
+                    Math.min(clientPage * clientPageSize, filteredClients.length)
+                  }}
+                  de {{ filteredClients.length }} clientes
+                </span>
+                <n-pagination
+                  v-model:page="clientPage"
+                  :item-count="filteredClients.length"
+                  :page-size="clientPageSize"
+                  size="small"
+                />
+              </div>
+            </n-spin>
+          </n-tab-pane>
+
+          <n-tab-pane
+            name="invoices"
+            :tab="`Todas las facturas (${invoicesPagination.total})`"
+          >
             <div class="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
               <n-input
                 v-model:value="invoiceFilters.search"
@@ -634,140 +1071,30 @@ onMounted(() => {
                   </tbody>
                 </n-table>
               </div>
-            </n-spin>
-          </n-tab-pane>
-
-          <n-tab-pane name="clients" :tab="`Cuentas de clientes (${clients.length})`">
-            <div class="mb-4 flex flex-col gap-3 sm:flex-row">
-              <n-input
-                v-model:value="clientSearch"
-                clearable
-                size="small"
-                class="sm:max-w-sm"
-                placeholder="Buscar nombre, razón social, plataforma o contacto"
-              />
-              <n-select
-                v-model:value="clientStatusFilter"
-                clearable
-                size="small"
-                class="sm:max-w-xs"
-                :options="accountStatusOptions"
-                placeholder="Estatus de cuenta"
-              />
-            </div>
-
-            <n-spin :show="loadingClients">
-              <n-empty
-                v-if="!filteredClients.length && !loadingClients"
-                description="No hay clientes que coincidan con el filtro."
-              />
-              <div v-else class="overflow-x-auto">
-                <n-table :bordered="false" :single-line="false" class="min-w-[1000px]">
-                  <thead>
-                    <tr>
-                      <th class="min-w-[240px]">Cliente</th>
-                      <th class="min-w-[155px] whitespace-nowrap">Estatus de cuenta</th>
-                      <th class="min-w-[180px] whitespace-nowrap">Fechas de seguimiento</th>
-                      <th class="min-w-[220px]">Contacto</th>
-                      <th class="whitespace-nowrap text-right">Deuda total</th>
-                      <th class="whitespace-nowrap text-right">Facturas activas</th>
-                      <th class="whitespace-nowrap text-right">Acciones</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="client in filteredClients" :key="client.id">
-                      <td class="align-top">
-                        <div class="font-semibold text-slate-900">{{ client.name }}</div>
-                        <div class="mt-0.5 text-xs text-slate-600">
-                          <span class="text-slate-400">Razón social:</span>
-                          {{ client.legalName ?? '—' }}
-                        </div>
-                        <div class="mt-0.5 text-xs text-slate-600">
-                          <span class="text-slate-400">Plataforma:</span>
-                          {{ client.platformClient ?? '—' }}
-                        </div>
-                      </td>
-                      <td class="align-top whitespace-nowrap">
-                        <n-tag
-                          size="medium"
-                          round
-                          :type="accountStatusTagType(client.accountStatus)"
-                        >
-                          {{ CLIENT_ACCOUNT_STATUS_LABELS[client.accountStatus] }}
-                        </n-tag>
-                      </td>
-                      <td class="align-top whitespace-nowrap">
-                        <div class="space-y-1 text-xs">
-                          <div>
-                            <span class="text-slate-400">Suspensión:</span>
-                            <span
-                              :class="
-                                client.suspendedAt
-                                  ? 'ml-1 font-medium text-rose-700'
-                                  : 'ml-1 text-slate-500'
-                              "
-                            >
-                              {{ formatDate(client.suspendedAt) }}
-                            </span>
-                          </div>
-                          <div>
-                            <span class="text-slate-400">Promesa pago:</span>
-                            <span
-                              :class="
-                                client.paymentPromiseDate
-                                  ? 'ml-1 font-medium text-amber-700'
-                                  : 'ml-1 text-slate-500'
-                              "
-                            >
-                              {{ formatDate(client.paymentPromiseDate) }}
-                            </span>
-                          </div>
-                        </div>
-                      </td>
-                      <td class="align-top">
-                        <div class="space-y-1 text-xs">
-                          <div v-if="client.contactPhone" class="font-medium text-slate-700">
-                            Cel: {{ client.contactPhone }}
-                          </div>
-                          <div
-                            v-for="mail in client.emails"
-                            :key="mail.id"
-                            class="break-all text-slate-600"
-                          >
-                            {{ mail.email }}
-                          </div>
-                          <span
-                            v-if="!client.contactPhone && !client.emails.length"
-                            class="text-slate-400"
-                          >
-                            Sin contacto registrado
-                          </span>
-                        </div>
-                      </td>
-                      <td class="align-top whitespace-nowrap text-right">
-                        <span
-                          class="text-sm font-bold"
-                          :class="client.totalDebt > 0 ? 'text-rose-700' : 'text-emerald-700'"
-                        >
-                          {{ formatMoney(client.totalDebt) }}
-                        </span>
-                      </td>
-                      <td class="align-top whitespace-nowrap text-right">
-                        <div class="font-semibold text-slate-900">
-                          {{ client.activeInvoicesCount }}
-                        </div>
-                        <div class="text-[11px] text-slate-400">
-                          de {{ client.totalInvoicesCount }} totales
-                        </div>
-                      </td>
-                      <td class="align-top whitespace-nowrap text-right">
-                        <n-button size="small" secondary @click="openEditClient(client)">
-                          Editar cuenta
-                        </n-button>
-                      </td>
-                    </tr>
-                  </tbody>
-                </n-table>
+              <div
+                v-if="invoicesPagination.total > 0"
+                class="mt-4 flex flex-wrap items-center justify-between gap-2"
+              >
+                <span class="text-xs text-slate-500">
+                  Mostrando
+                  {{ (invoicesPagination.page - 1) * invoicesPagination.pageSize + 1 }}–{{
+                    Math.min(
+                      invoicesPagination.page * invoicesPagination.pageSize,
+                      invoicesPagination.total,
+                    )
+                  }}
+                  de {{ invoicesPagination.total }} facturas
+                </span>
+                <n-pagination
+                  :page="invoicesPagination.page"
+                  :page-size="invoicesPagination.pageSize"
+                  :item-count="invoicesPagination.total"
+                  :page-sizes="[25, 50, 100]"
+                  show-size-picker
+                  size="small"
+                  @update:page="handleInvoicePageChange"
+                  @update:page-size="handleInvoicePageSizeChange"
+                />
               </div>
             </n-spin>
           </n-tab-pane>
@@ -824,7 +1151,7 @@ onMounted(() => {
                 class="w-full"
               />
             </n-form-item>
-            <n-form-item label="Fecha vencimiento (+20 días editable)" required>
+            <n-form-item label="Fecha vencimiento (+25 días editable)" required>
               <n-date-picker
                 :value="invoiceForm.dueAt"
                 type="date"
@@ -1019,8 +1346,18 @@ onMounted(() => {
             <n-form-item label="Razón social">
               <n-input v-model:value="clientForm.legalName" :maxlength="250" />
             </n-form-item>
+            <n-form-item label="RFC">
+              <n-input v-model:value="clientForm.rfc" :maxlength="20" placeholder="Ej. CMA920907GJ0" />
+            </n-form-item>
             <n-form-item label="Cliente plataforma">
               <n-input v-model:value="clientForm.platformClient" :maxlength="200" />
+            </n-form-item>
+            <n-form-item label="Persona de contacto">
+              <n-input
+                v-model:value="clientForm.contactName"
+                :maxlength="200"
+                placeholder="Ej. Susana Martinez"
+              />
             </n-form-item>
             <n-form-item label="Celular">
               <n-input v-model:value="clientForm.contactPhone" :maxlength="50" />
@@ -1080,6 +1417,16 @@ onMounted(() => {
           </div>
         </n-form>
       </n-modal>
+
+      <BillingImportModal
+        v-model:show="showImportModal"
+        :importing="importing"
+        :preview="importPreview"
+        :error="importError"
+        @preview="handleImportPreview"
+        @apply="handleImportApply"
+        @clear="clearImportPreview"
+      />
     </section>
   </app-layout>
 </template>

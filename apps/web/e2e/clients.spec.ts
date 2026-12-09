@@ -34,9 +34,12 @@ async function mockClients(page: Page, role: 'ADMIN' | 'TECHNICIAN' = 'ADMIN') {
       client = {
         id: clientId,
         clientSheetId: localClientKey,
+        erpClientId: null,
         ...body,
         legalName: null,
+        rfc: null,
         platformClient: null,
+        contactName: null,
         contactPhone: null,
         accountStatus: 'ACTIVE',
         suspendedAt: null,

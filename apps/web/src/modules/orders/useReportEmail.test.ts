@@ -11,9 +11,12 @@ vi.mock('./report-email.api.js', () => ({
 const client = {
   id: 'client-1',
   clientSheetId: 'C1',
+  erpClientId: null,
   name: 'Client',
   legalName: null,
+  rfc: null,
   platformClient: null,
+  contactName: null,
   contactPhone: null,
   accountStatus: 'ACTIVE' as const,
   suspendedAt: null,

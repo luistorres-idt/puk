@@ -1,9 +1,12 @@
 import { ref } from 'vue';
 import type {
   BillingClientAccount,
+  BillingImportApplyResult,
+  BillingImportPreview,
   CreateInvoice,
   Invoice,
   InvoiceDetail,
+  InvoicePagination,
   RecordInvoicePayment,
   UpdateBillingClientAccount,
   UpdateInvoice,
@@ -14,12 +17,21 @@ import type { InvoiceFilterParams } from './api.js';
 
 export function useBilling() {
   const invoices = ref<Invoice[]>([]);
+  const invoicesPagination = ref<InvoicePagination>({
+    page: 1,
+    pageSize: 25,
+    total: 0,
+    totalPages: 1,
+  });
   const clients = ref<BillingClientAccount[]>([]);
   const selectedInvoice = ref<InvoiceDetail | null>(null);
   const loadingInvoices = ref(false);
   const loadingClients = ref(false);
   const loadingDetail = ref(false);
   const saving = ref(false);
+  const importing = ref(false);
+  const importPreview = ref<BillingImportPreview | null>(null);
+  const importError = ref<string | null>(null);
   const error = ref<string | null>(null);
   const formError = ref<string | null>(null);
 
@@ -27,7 +39,9 @@ export function useBilling() {
     loadingInvoices.value = true;
     error.value = null;
     try {
-      invoices.value = await billingApi.listInvoices(filters);
+      const result = await billingApi.listInvoices(filters);
+      invoices.value = result.items;
+      invoicesPagination.value = result.pagination;
     } catch (err) {
       error.value = extractApiErrorMessage(err, 'No se pudieron cargar las facturas.');
     } finally {
@@ -176,14 +190,59 @@ export function useBilling() {
     return result === true;
   }
 
+  function clearImportPreview(): void {
+    importPreview.value = null;
+    importError.value = null;
+  }
+
+  async function previewExcelImport(file: File): Promise<BillingImportPreview | null> {
+    importing.value = true;
+    importError.value = null;
+    try {
+      const preview = await billingApi.previewBillingExcelImport(file);
+      importPreview.value = preview;
+      return preview;
+    } catch (err) {
+      importPreview.value = null;
+      importError.value = extractApiErrorMessage(err, 'No se pudo analizar el archivo Excel.');
+      return null;
+    } finally {
+      importing.value = false;
+    }
+  }
+
+  async function applyExcelImport(
+    file: File,
+    filters: InvoiceFilterParams = {},
+  ): Promise<BillingImportApplyResult | null> {
+    if (importing.value) return null;
+    importing.value = true;
+    importError.value = null;
+    try {
+      const result = await billingApi.applyBillingExcelImport(file);
+      importPreview.value = null;
+      await loadAll(filters);
+      return result;
+    } catch (err) {
+      importError.value = extractApiErrorMessage(err, 'No se pudo aplicar la importación.');
+      return null;
+    } finally {
+      importing.value = false;
+    }
+  }
+
   return {
     invoices,
+    invoicesPagination,
     clients,
     selectedInvoice,
     loadingInvoices,
     loadingClients,
     loadingDetail,
     saving,
+    importing,
+    importPreview,
+    importError,
     error,
     formError,
     loadInvoices,
@@ -198,5 +257,8 @@ export function useBilling() {
     updateClientAccount,
     addClientEmail,
     removeClientEmail,
+    clearImportPreview,
+    previewExcelImport,
+    applyExcelImport,
   };
 }
