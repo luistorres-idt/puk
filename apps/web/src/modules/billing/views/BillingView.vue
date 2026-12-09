@@ -27,6 +27,8 @@ import {
   NModal,
   NPagination,
   NPopconfirm,
+  NRadioButton,
+  NRadioGroup,
   NSelect,
   NSpin,
   NTabPane,
@@ -78,9 +80,11 @@ const {
 } = useBilling();
 
 type CollectionFocus = 'with_debt' | 'overdue' | 'suspended' | 'promise' | 'all';
+type CollectionSort = 'debt_desc' | 'overdue_desc' | 'promise_asc' | 'name_asc';
 
 const activeTab = ref<'collections' | 'invoices'>('collections');
 const collectionFocus = ref<CollectionFocus>('with_debt');
+const collectionSort = ref<CollectionSort>('debt_desc');
 const expandedClientIds = ref<Set<string>>(new Set());
 const clientUnpaidInvoices = ref<Record<string, Invoice[]>>({});
 const loadingExpandedClientId = ref<string | null>(null);
@@ -193,6 +197,23 @@ const accountStatusOptions = (
   value: key,
 }));
 
+const collectionSortOptions: Array<{ label: string; value: CollectionSort }> = [
+  { label: 'Ordenar: Mayor deuda', value: 'debt_desc' },
+  { label: 'Ordenar: Mayor atraso', value: 'overdue_desc' },
+  { label: 'Ordenar: Promesa más próxima', value: 'promise_asc' },
+  { label: 'Ordenar: Nombre (A–Z)', value: 'name_asc' },
+];
+
+const listScope = computed<'month' | 'all'>({
+  get: () => (filterListsByMonth.value ? 'month' : 'all'),
+  set: (value) => {
+    const next = value === 'month';
+    if (filterListsByMonth.value !== next) {
+      void setFilterListsByMonth(next);
+    }
+  },
+});
+
 const monthlySummary = computed(
   () =>
     summary.value?.monthly ?? {
@@ -251,8 +272,8 @@ async function resetSummaryToCurrentMonth(): Promise<void> {
   await refreshExpandedClients();
 }
 
-async function toggleFilterListsByMonth(): Promise<void> {
-  filterListsByMonth.value = !filterListsByMonth.value;
+async function setFilterListsByMonth(enabled: boolean): Promise<void> {
+  filterListsByMonth.value = enabled;
   invoicePage.value = 1;
   clientPage.value = 1;
   await loadAll(currentFilterParams());
@@ -293,7 +314,24 @@ const filteredClients = computed(() => {
         client.emails.some((item) => item.email.toLowerCase().includes(query))
       );
     })
-    .sort((a, b) => b.totalDebt - a.totalDebt || a.name.localeCompare(b.name));
+    .sort((a, b) => {
+      if (collectionSort.value === 'overdue_desc') {
+        return (
+          (b.oldestOverdueDays ?? -1) - (a.oldestOverdueDays ?? -1) ||
+          b.totalDebt - a.totalDebt ||
+          a.name.localeCompare(b.name)
+        );
+      }
+      if (collectionSort.value === 'promise_asc') {
+        const aTime = a.paymentPromiseDate ? Date.parse(a.paymentPromiseDate) : Number.MAX_SAFE_INTEGER;
+        const bTime = b.paymentPromiseDate ? Date.parse(b.paymentPromiseDate) : Number.MAX_SAFE_INTEGER;
+        return aTime - bTime || b.totalDebt - a.totalDebt || a.name.localeCompare(b.name);
+      }
+      if (collectionSort.value === 'name_asc') {
+        return a.name.localeCompare(b.name);
+      }
+      return b.totalDebt - a.totalDebt || a.name.localeCompare(b.name);
+    });
 });
 
 const paginatedClients = computed(() => {
@@ -301,7 +339,7 @@ const paginatedClients = computed(() => {
   return filteredClients.value.slice(start, start + clientPageSize);
 });
 
-watch([collectionFocus, clientSearch, clientStatusFilter], () => {
+watch([collectionFocus, collectionSort, clientSearch, clientStatusFilter], () => {
   clientPage.value = 1;
 });
 
@@ -542,6 +580,24 @@ async function submitPayment(): Promise<void> {
   }
 }
 
+async function handleSettleInvoice(invoice: Invoice): Promise<void> {
+  if (invoice.balanceDue <= 0) return;
+  const updated = await recordPayment(
+    invoice.id,
+    {
+      amount: Number(invoice.balanceDue.toFixed(2)),
+      paidAt: new Date(startOfTodayTimestamp()).toISOString(),
+      reference: null,
+      notes: 'Liquidación rápida',
+    },
+    currentFilterParams(),
+  );
+  if (updated) {
+    await refreshExpandedClients();
+    message.success(`Factura ${invoice.folio} saldada.`);
+  }
+}
+
 async function handleDeletePayment(paymentId: string): Promise<void> {
   if (!selectedInvoice.value) return;
   const updated = await deletePayment(selectedInvoice.value.id, paymentId, currentFilterParams());
@@ -690,7 +746,7 @@ onMounted(() => {
       </n-alert>
 
       <div data-tour="billing-summary" class="space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
           <div>
             <h2 class="text-sm font-semibold text-slate-900">
               Resumen de {{ selectedMonthLabel }}
@@ -699,46 +755,51 @@ onMounted(() => {
               Facturas con vencimiento en el mes y cobros registrados durante el mes.
             </p>
           </div>
-          <div class="flex flex-wrap items-center gap-1.5">
-            <n-button
-              size="tiny"
-              :type="filterListsByMonth ? 'primary' : 'default'"
-              :secondary="!filterListsByMonth"
+          <div class="flex flex-wrap items-center gap-2.5">
+            <n-radio-group
+              v-model:value="listScope"
+              size="small"
               :disabled="loadingSummary || loadingInvoices || loadingClients"
-              @click="toggleFilterListsByMonth"
             >
-              {{ filterListsByMonth ? 'Listas: solo este mes' : 'Listas: todo el histórico' }}
-            </n-button>
+              <n-radio-button value="month">Este mes</n-radio-button>
+              <n-radio-button value="all">Histórico</n-radio-button>
+            </n-radio-group>
+
+            <div
+              class="inline-flex items-center rounded-lg border border-slate-200 bg-white px-1 py-0.5 shadow-xs"
+            >
+              <n-button
+                size="tiny"
+                quaternary
+                :disabled="loadingSummary || loadingInvoices || loadingClients"
+                aria-label="Mes anterior"
+                @click="shiftSummaryMonth(-1)"
+              >
+                ‹
+              </n-button>
+              <span class="min-w-[126px] px-2 text-center text-xs font-medium text-slate-700">
+                {{ selectedMonthLabel }}
+              </span>
+              <n-button
+                size="tiny"
+                quaternary
+                :disabled="loadingSummary || loadingInvoices || loadingClients"
+                aria-label="Mes siguiente"
+                @click="shiftSummaryMonth(1)"
+              >
+                ›
+              </n-button>
+            </div>
+
             <n-button
+              v-if="selectedMonth !== currentCalendarMonth"
               size="tiny"
-              secondary
+              quaternary
+              type="primary"
               :disabled="loadingSummary || loadingInvoices || loadingClients"
-              aria-label="Mes anterior"
-              @click="shiftSummaryMonth(-1)"
-            >
-              ‹
-            </n-button>
-            <n-button
-              size="tiny"
-              secondary
-              :disabled="
-                loadingSummary ||
-                loadingInvoices ||
-                loadingClients ||
-                selectedMonth === currentCalendarMonth
-              "
               @click="resetSummaryToCurrentMonth"
             >
-              Mes actual
-            </n-button>
-            <n-button
-              size="tiny"
-              secondary
-              :disabled="loadingSummary || loadingInvoices || loadingClients"
-              aria-label="Mes siguiente"
-              @click="shiftSummaryMonth(1)"
-            >
-              ›
+              Hoy
             </n-button>
           </div>
         </div>
@@ -780,64 +841,49 @@ onMounted(() => {
             :tab="`Bandeja de cobranza (${collectionFocusCounts.with_debt})`"
           >
             <div class="mb-4 space-y-3">
-              <div class="flex flex-wrap items-center gap-2">
+              <div class="flex flex-wrap items-center gap-1.5">
                 <n-button
+                  v-for="item in [
+                    { key: 'with_debt', label: 'Con adeudo', count: collectionFocusCounts.with_debt },
+                    { key: 'overdue', label: 'Vencidas', count: collectionFocusCounts.overdue },
+                    { key: 'suspended', label: 'Suspendidos', count: collectionFocusCounts.suspended },
+                    { key: 'promise', label: 'Promesa', count: collectionFocusCounts.promise },
+                    { key: 'all', label: 'Todos', count: collectionFocusCounts.all },
+                  ]"
+                  :key="item.key"
                   size="small"
-                  :type="collectionFocus === 'with_debt' ? 'primary' : 'default'"
-                  :secondary="collectionFocus !== 'with_debt'"
-                  @click="collectionFocus = 'with_debt'"
+                  round
+                  :type="collectionFocus === item.key ? 'primary' : 'default'"
+                  :secondary="collectionFocus === item.key"
+                  :quaternary="collectionFocus !== item.key"
+                  @click="collectionFocus = item.key as CollectionFocus"
                 >
-                  Con adeudo ({{ collectionFocusCounts.with_debt }})
-                </n-button>
-                <n-button
-                  size="small"
-                  :type="collectionFocus === 'overdue' ? 'error' : 'default'"
-                  :secondary="collectionFocus !== 'overdue'"
-                  @click="collectionFocus = 'overdue'"
-                >
-                  Vencidas ({{ collectionFocusCounts.overdue }})
-                </n-button>
-                <n-button
-                  size="small"
-                  :type="collectionFocus === 'suspended' ? 'warning' : 'default'"
-                  :secondary="collectionFocus !== 'suspended'"
-                  @click="collectionFocus = 'suspended'"
-                >
-                  Suspendidos ({{ collectionFocusCounts.suspended }})
-                </n-button>
-                <n-button
-                  size="small"
-                  :type="collectionFocus === 'promise' ? 'info' : 'default'"
-                  :secondary="collectionFocus !== 'promise'"
-                  @click="collectionFocus = 'promise'"
-                >
-                  Promesa ({{ collectionFocusCounts.promise }})
-                </n-button>
-                <n-button
-                  size="small"
-                  :type="collectionFocus === 'all' ? 'primary' : 'default'"
-                  :secondary="collectionFocus !== 'all'"
-                  @click="collectionFocus = 'all'"
-                >
-                  Todos ({{ collectionFocusCounts.all }})
+                  {{ item.label }}
+                  <span class="ml-1 text-xs opacity-75">({{ item.count }})</span>
                 </n-button>
               </div>
 
-              <div class="flex flex-col gap-3 sm:flex-row">
+              <div class="grid gap-2.5 sm:grid-cols-12">
                 <n-input
                   v-model:value="clientSearch"
                   clearable
                   size="small"
-                  class="sm:max-w-md"
+                  class="sm:col-span-6"
                   placeholder="Buscar razón social, RFC, plataforma, contacto o correo"
                 />
                 <n-select
                   v-model:value="clientStatusFilter"
                   clearable
                   size="small"
-                  class="sm:max-w-xs"
+                  class="sm:col-span-3"
                   :options="accountStatusOptions"
                   placeholder="Estatus de cuenta"
+                />
+                <n-select
+                  v-model:value="collectionSort"
+                  size="small"
+                  class="sm:col-span-3"
+                  :options="collectionSortOptions"
                 />
               </div>
             </div>
@@ -1023,14 +1069,36 @@ onMounted(() => {
                               <td class="text-right font-semibold text-rose-700">
                                 {{ formatMoney(inv.balanceDue) }}
                               </td>
-                              <td class="text-right">
-                                <n-button
-                                  size="tiny"
-                                  type="primary"
-                                  @click="openPayments(inv)"
-                                >
-                                  Cobrar
-                                </n-button>
+                              <td class="whitespace-nowrap text-right">
+                                <div class="flex justify-end gap-1.5">
+                                  <n-popconfirm
+                                    v-if="inv.balanceDue > 0"
+                                    positive-text="Sí, saldar"
+                                    negative-text="Cancelar"
+                                    @positive-click="handleSettleInvoice(inv)"
+                                  >
+                                    <template #trigger>
+                                      <n-button
+                                        size="tiny"
+                                        type="success"
+                                        secondary
+                                        :disabled="saving"
+                                      >
+                                        Saldar
+                                      </n-button>
+                                    </template>
+                                    ¿Liquidar {{ formatMoney(inv.balanceDue) }} de la factura
+                                    {{ inv.folio }} con fecha de hoy?
+                                  </n-popconfirm>
+                                  <n-button
+                                    size="tiny"
+                                    type="primary"
+                                    secondary
+                                    @click="openPayments(inv)"
+                                  >
+                                    Abonos
+                                  </n-button>
+                                </div>
                               </td>
                             </tr>
                           </tbody>
@@ -1171,6 +1239,20 @@ onMounted(() => {
                       <td class="whitespace-nowrap">{{ formatDate(invoice.paidAt) }}</td>
                       <td class="whitespace-nowrap">
                         <div class="flex justify-end gap-1.5">
+                          <n-popconfirm
+                            v-if="invoice.balanceDue > 0"
+                            positive-text="Sí, saldar"
+                            negative-text="Cancelar"
+                            @positive-click="handleSettleInvoice(invoice)"
+                          >
+                            <template #trigger>
+                              <n-button size="small" type="success" secondary :disabled="saving">
+                                Saldar
+                              </n-button>
+                            </template>
+                            ¿Liquidar {{ formatMoney(invoice.balanceDue) }} de la factura
+                            {{ invoice.folio }} con fecha de hoy?
+                          </n-popconfirm>
                           <n-button size="small" type="primary" secondary @click="openPayments(invoice)">
                             Pagos ({{ invoice.paymentsCount }})
                           </n-button>
