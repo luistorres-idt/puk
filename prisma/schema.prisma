@@ -548,9 +548,12 @@ model TechnicalReportSyncSchedule {
 model Client {
   id                 String              @id @default(uuid()) @db.Uuid
   clientSheetId      String              @unique
+  erpClientId        String?             @unique
   name               String
   legalName          String?
+  rfc                String?
   platformClient     String?
+  contactName        String?
   contactPhone       String?
   accountStatus      ClientAccountStatus @default(ACTIVE)
   suspendedAt        DateTime?           @db.Timestamptz(3)
@@ -561,6 +564,8 @@ model Client {
   invoices           Invoice[]
 
   @@index([name])
+  @@index([legalName])
+  @@index([rfc])
   @@index([accountStatus])
 }
 

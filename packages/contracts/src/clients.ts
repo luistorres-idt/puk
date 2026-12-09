@@ -54,7 +54,9 @@ export const CLIENT_ACCOUNT_STATUS_LABELS: Record<ClientAccountStatus, string> =
 
 const clientAccountFields = {
   legalName: optionalNullableString(250),
+  rfc: optionalNullableString(20),
   platformClient: optionalNullableString(200),
+  contactName: optionalNullableString(200),
   contactPhone: optionalNullableString(50),
   accountStatus: v.optional(ClientAccountStatusSchema),
   paymentPromiseDate: optionalNullableIsoDate,
@@ -83,7 +85,9 @@ export const UpdateClientSchema = v.pipe(
     (input) =>
       input.name !== undefined ||
       input.legalName !== undefined ||
+      input.rfc !== undefined ||
       input.platformClient !== undefined ||
+      input.contactName !== undefined ||
       input.contactPhone !== undefined ||
       input.accountStatus !== undefined ||
       input.paymentPromiseDate !== undefined,
@@ -103,9 +107,12 @@ export const ClientEmailSchema = v.object({ id, email });
 export const ClientSchema = v.object({
   id,
   clientSheetId,
+  erpClientId: v.nullable(v.string()),
   name: clientName,
   legalName: v.nullable(v.string()),
+  rfc: v.nullable(v.string()),
   platformClient: v.nullable(v.string()),
+  contactName: v.nullable(v.string()),
   contactPhone: v.nullable(v.string()),
   accountStatus: ClientAccountStatusSchema,
   suspendedAt: v.nullable(v.string()),
