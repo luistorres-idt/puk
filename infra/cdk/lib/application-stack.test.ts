@@ -87,6 +87,19 @@ test('runs one bridge-mode ECS task on an IMDSv2-protected EC2 host', () => {
   template.resourceCountIs('AWS::ElasticLoadBalancingV2::TargetGroup', 0);
   template.resourceCountIs('AWS::CloudFront::Distribution', 0);
   template.hasOutput('EcsHostAutoScalingGroupName', {});
+  template.hasOutput('CloudWatchDashboardUrl', {});
+  template.hasResourceProperties('AWS::CloudWatch::Dashboard', {
+    DashboardName: 'puk-staging-overview',
+  });
+  template.resourceCountIs('AWS::CloudWatch::Alarm', 3);
+  template.hasResourceProperties('AWS::Logs::MetricFilter', {
+    MetricTransformations: Match.arrayWith([
+      Match.objectLike({
+        MetricNamespace: 'PUK/Staging',
+        MetricName: 'ApiErrors',
+      }),
+    ]),
+  });
   assert.equal(template.toJSON().Outputs.LegacyLoadBalancerSecurityGroupReference, undefined);
   assert.doesNotMatch(JSON.stringify(template.toJSON()), /LoadBalancerSecurityGroup/);
   template.resourceCountIs('AWS::EC2::EIP', 0);

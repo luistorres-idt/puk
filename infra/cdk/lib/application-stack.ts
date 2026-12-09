@@ -4,6 +4,7 @@ import {
   RemovalPolicy,
   Stack,
   type StackProps,
+  aws_cloudwatch as cloudwatch,
   aws_ec2 as ec2,
   aws_ecs as ecs,
   aws_iam as iam,
@@ -131,6 +132,12 @@ export class PukStagingApplicationStack extends Stack {
       },
     });
 
+    const apiLogGroup = new logs.LogGroup(this, 'ApiLogs', {
+      logGroupName: '/puk/staging/api',
+      removalPolicy: RemovalPolicy.RETAIN,
+      retention: logs.RetentionDays.ONE_MONTH,
+    });
+
     const api = taskDefinition.addContainer('api', {
       environment: {
         ...databaseEnvironment,
@@ -176,11 +183,7 @@ export class PukStagingApplicationStack extends Stack {
       image: ecs.ContainerImage.fromAsset('../..', { file: 'infra/docker/api.Dockerfile' }),
       memoryLimitMiB: 1024,
       logging: ecs.LogDrivers.awsLogs({
-        logGroup: new logs.LogGroup(this, 'ApiLogs', {
-          logGroupName: '/puk/staging/api',
-          removalPolicy: RemovalPolicy.RETAIN,
-          retention: logs.RetentionDays.ONE_MONTH,
-        }),
+        logGroup: apiLogGroup,
         streamPrefix: 'api',
       }),
       secrets: {
@@ -273,7 +276,7 @@ export class PukStagingApplicationStack extends Stack {
     cfnTaskDefinition.addPropertyOverride('Memory', '1792');
     cfnTaskDefinition.addPropertyOverride('ContainerDefinitions.2.Links', ['api']);
 
-    new ecs.Ec2Service(this, 'Service', {
+    const service = new ecs.Ec2Service(this, 'Service', {
       circuitBreaker: { rollback: true },
       cluster,
       desiredCount: 1,
@@ -285,8 +288,136 @@ export class PukStagingApplicationStack extends Stack {
       minHealthyPercent: 0,
       taskDefinition,
     });
+
+    const apiErrorMetricFilter = new logs.MetricFilter(this, 'ApiErrorMetricFilter', {
+      logGroup: apiLogGroup,
+      filterPattern: logs.FilterPattern.stringValue('$.level', '=', 'error'),
+      metricNamespace: 'PUK/Staging',
+      metricName: 'ApiErrors',
+      metricValue: '1',
+      defaultValue: 0,
+    });
+
+    const apiErrorsMetric = apiErrorMetricFilter.metric({
+      statistic: 'Sum',
+      period: Duration.minutes(5),
+    });
+    const ecsCpuMetric = service.metricCpuUtilization({
+      statistic: 'Average',
+      period: Duration.minutes(5),
+    });
+    const ecsMemoryMetric = service.metricMemoryUtilization({
+      statistic: 'Average',
+      period: Duration.minutes(5),
+    });
+    const dbCpuMetric = foundation.database.metricCPUUtilization({
+      statistic: 'Average',
+      period: Duration.minutes(5),
+    });
+    const dbConnectionsMetric = foundation.database.metricDatabaseConnections({
+      statistic: 'Average',
+      period: Duration.minutes(5),
+    });
+    const dbFreeStorageMetric = foundation.database.metricFreeStorageSpace({
+      statistic: 'Average',
+      period: Duration.minutes(5),
+    });
+
+    const apiErrorsAlarm = new cloudwatch.Alarm(this, 'ApiErrorsAlarm', {
+      alarmName: 'puk-staging-api-errors',
+      alarmDescription: 'Triggers when the PUK staging API logs 5 or more errors in 5 minutes.',
+      metric: apiErrorsMetric,
+      threshold: 5,
+      evaluationPeriods: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    });
+    const ecsCpuAlarm = new cloudwatch.Alarm(this, 'EcsCpuHighAlarm', {
+      alarmName: 'puk-staging-ecs-cpu-high',
+      alarmDescription: 'Triggers when ECS service CPU utilization stays at or above 85 percent.',
+      metric: ecsCpuMetric,
+      threshold: 85,
+      evaluationPeriods: 2,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    });
+    const ecsMemoryAlarm = new cloudwatch.Alarm(this, 'EcsMemoryHighAlarm', {
+      alarmName: 'puk-staging-ecs-memory-high',
+      alarmDescription: 'Triggers when ECS service memory utilization stays at or above 85 percent.',
+      metric: ecsMemoryMetric,
+      threshold: 85,
+      evaluationPeriods: 2,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    });
+
+    const dashboard = new cloudwatch.Dashboard(this, 'StagingDashboard', {
+      dashboardName: 'puk-staging-overview',
+      defaultInterval: Duration.hours(8),
+      periodOverride: cloudwatch.PeriodOverride.INHERIT,
+    });
+    dashboard.addWidgets(
+      new cloudwatch.AlarmStatusWidget({
+        title: 'Staging Alarms',
+        alarms: [apiErrorsAlarm, ecsCpuAlarm, ecsMemoryAlarm],
+        width: 24,
+        height: 3,
+      }),
+    );
+    dashboard.addWidgets(
+      new cloudwatch.GraphWidget({
+        title: 'ECS Service - CPU and Memory (%)',
+        left: [ecsCpuMetric, ecsMemoryMetric],
+        leftYAxis: { min: 0, max: 100 },
+        width: 12,
+        height: 6,
+      }),
+      new cloudwatch.GraphWidget({
+        title: 'API Errors (5 min sum)',
+        left: [apiErrorsMetric],
+        leftYAxis: { min: 0 },
+        width: 12,
+        height: 6,
+      }),
+    );
+    dashboard.addWidgets(
+      new cloudwatch.GraphWidget({
+        title: 'RDS PostgreSQL - CPU (%) and Connections',
+        left: [dbCpuMetric],
+        right: [dbConnectionsMetric],
+        leftYAxis: { min: 0, max: 100 },
+        rightYAxis: { min: 0 },
+        width: 12,
+        height: 6,
+      }),
+      new cloudwatch.GraphWidget({
+        title: 'RDS PostgreSQL - Free Storage (Bytes)',
+        left: [dbFreeStorageMetric],
+        leftYAxis: { min: 0 },
+        width: 12,
+        height: 6,
+      }),
+    );
+    dashboard.addWidgets(
+      new cloudwatch.LogQueryWidget({
+        title: 'Recent API Errors (/puk/staging/api)',
+        logGroupNames: [apiLogGroup.logGroupName],
+        queryLines: [
+          'fields @timestamp, level, message, requestId, statusCode',
+          'filter level = "error"',
+          'sort @timestamp desc',
+          'limit 25',
+        ],
+        width: 24,
+        height: 6,
+      }),
+    );
+
     new CfnOutput(this, 'EcsHostAutoScalingGroupName', {
       value: ecsHostGroup.autoScalingGroupName,
+    });
+    new CfnOutput(this, 'CloudWatchDashboardUrl', {
+      value: `https://${this.region}.console.aws.amazon.com/cloudwatch/home?region=${this.region}#dashboards:name=${dashboard.dashboardName}`,
     });
   }
 }
