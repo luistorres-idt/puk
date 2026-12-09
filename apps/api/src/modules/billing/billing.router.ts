@@ -1,4 +1,6 @@
 import {
+  BillingClientListQuerySchema,
+  BillingSummaryQuerySchema,
   ClientEmailParamsSchema,
   CreateInvoiceSchema,
   IdParamsSchema,
@@ -8,6 +10,8 @@ import {
   SaveClientEmailSchema,
   UpdateBillingClientAccountSchema,
   UpdateInvoiceSchema,
+  type BillingClientListQuery,
+  type BillingSummaryQuery,
   type InvoiceListQuery,
 } from '@puk/contracts';
 import express, { Router, type RequestHandler } from 'express';
@@ -54,6 +58,13 @@ export function createBillingRouter(
 ): Router {
   const router = Router();
   router.use(requireAccess, authorize('billing:manage'));
+
+  router.get(
+    '/summary',
+    validate({ query: BillingSummaryQuerySchema }),
+    async (request, response) =>
+      sendSuccess(response, await service.getSummary(request.query as BillingSummaryQuery)),
+  );
 
   router.get(
     '/invoices',
@@ -123,8 +134,14 @@ export function createBillingRouter(
       ),
   );
 
-  router.get('/clients', async (_request, response) =>
-    sendSuccess(response, await service.listClientAccounts()),
+  router.get(
+    '/clients',
+    validate({ query: BillingClientListQuerySchema }),
+    async (request, response) =>
+      sendSuccess(
+        response,
+        await service.listClientAccounts(request.query as BillingClientListQuery),
+      ),
   );
 
   router.patch(

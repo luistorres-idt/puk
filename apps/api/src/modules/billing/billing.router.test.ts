@@ -14,6 +14,7 @@ const paymentId = '00000000-0000-4000-8000-000000000020';
 const emailId = '00000000-0000-4000-8000-000000000030';
 
 const service = {
+  getSummary: vi.fn(),
   listInvoices: vi.fn(),
   getInvoice: vi.fn(),
   createInvoice: vi.fn(),
@@ -62,6 +63,10 @@ describe('billing HTTP router & RBAC', () => {
   it.each(['ADMIN', 'BILLING'] as const)('allows %s to access billing endpoints', async (role) => {
     const app = makeApp(role);
 
+    expect(
+      (await request(app).get('/billing/summary?month=2026-12').set('Authorization', 'Bearer x'))
+        .status,
+    ).toBe(200);
     expect((await request(app).get('/billing/invoices').set('Authorization', 'Bearer x')).status).toBe(
       200,
     );

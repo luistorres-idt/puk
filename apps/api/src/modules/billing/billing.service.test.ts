@@ -384,6 +384,76 @@ describe('BillingService', () => {
     );
   });
 
+  it('computes monthly (dueAt + paidAt) and accumulated billing summaries separately', async () => {
+    ctx.prisma.invoice.findMany.mockResolvedValueOnce([
+      {
+        paymentStatus: 'UNPAID',
+        totalAmount: '1000.00',
+        dueAt: new Date('2026-12-05T00:00:00.000Z'),
+        payments: [{ amount: '300.00', paidAt: new Date('2026-12-02T00:00:00.000Z') }],
+      },
+      {
+        paymentStatus: 'UNPAID',
+        totalAmount: '500.00',
+        dueAt: new Date('2026-11-15T00:00:00.000Z'),
+        payments: [{ amount: '200.00', paidAt: new Date('2026-12-04T00:00:00.000Z') }],
+      },
+      {
+        paymentStatus: 'PAID',
+        totalAmount: '800.00',
+        dueAt: new Date('2026-10-20T00:00:00.000Z'),
+        payments: [{ amount: '800.00', paidAt: new Date('2026-10-18T00:00:00.000Z') }],
+      },
+    ]);
+
+    const summary = await ctx.service.getSummary({ month: '2026-12' });
+    expect(summary.month).toBe('2026-12');
+    expect(summary.monthly).toEqual({
+      debt: 700,
+      activeInvoicesCount: 1,
+      overdueInvoicesCount: 1,
+      collected: 500,
+    });
+    expect(summary.accumulated).toEqual({
+      debt: 1000,
+      activeInvoicesCount: 2,
+      overdueInvoicesCount: 2,
+      collected: 1300,
+    });
+  });
+
+  it('filters invoices and client accounts by month (dueAt UTC range)', async () => {
+    await ctx.service.listInvoices({ month: '2026-12' });
+    expect(ctx.prisma.invoice.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          deletedAt: null,
+          dueAt: {
+            gte: new Date('2026-12-01T00:00:00.000Z'),
+            lt: new Date('2027-01-01T00:00:00.000Z'),
+          },
+        }),
+      }),
+    );
+
+    await ctx.service.listClientAccounts({ month: '2026-12' });
+    expect(ctx.prisma.client.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          invoices: expect.objectContaining({
+            where: {
+              deletedAt: null,
+              dueAt: {
+                gte: new Date('2026-12-01T00:00:00.000Z'),
+                lt: new Date('2027-01-01T00:00:00.000Z'),
+              },
+            },
+          }),
+        }),
+      }),
+    );
+  });
+
   it('auto-sets suspendedAt when suspending and clears it when reactivating', async () => {
     await ctx.service.updateClientAccount(actorId, clientId, { accountStatus: 'SUSPENDED' });
     expect(ctx.tx.client.update).toHaveBeenCalledWith(
