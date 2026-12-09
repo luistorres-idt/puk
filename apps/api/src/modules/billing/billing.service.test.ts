@@ -48,9 +48,12 @@ function makeClientRecord(overrides: Partial<Record<string, unknown>> = {}) {
   return {
     id: clientId,
     clientSheetId: 'C1',
+    erpClientId: '1001' as string | null,
     name: 'Acme',
     legalName: 'Acme S.A. de C.V.',
+    rfc: 'ACM010101AAA' as string | null,
     platformClient: 'acme-plat',
+    contactName: 'Susana Martinez' as string | null,
     contactPhone: '6621234567',
     accountStatus: 'ACTIVE' as const,
     suspendedAt: null as Date | null,
@@ -58,12 +61,16 @@ function makeClientRecord(overrides: Partial<Record<string, unknown>> = {}) {
     emails: [{ id: 'email-1', email: 'facturas@acme.com' }],
     invoices: [
       {
+        invoiceType: 'MONTHLY' as const,
         paymentStatus: 'UNPAID' as const,
+        dueAt: new Date('2025-11-26T00:00:00.000Z'),
         totalAmount: '1000.00',
         payments: [{ amount: '400.00' }],
       },
       {
+        invoiceType: 'TECHNICAL_SERVICE' as const,
         paymentStatus: 'PAID' as const,
+        dueAt: new Date('2025-11-26T00:00:00.000Z'),
         totalAmount: '500.00',
         payments: [{ amount: '500.00' }],
       },
@@ -85,6 +92,7 @@ function setup() {
       delete: vi.fn().mockResolvedValue({}),
     },
     invoice: {
+      count: vi.fn().mockResolvedValue(1),
       findMany: vi.fn().mockResolvedValue([makeInvoiceRecord()]),
       findFirst: vi.fn().mockResolvedValue(makeInvoiceRecord()),
       create: vi.fn().mockResolvedValue(makeInvoiceRecord()),
@@ -122,7 +130,7 @@ describe('BillingService', () => {
     ctx = setup();
   });
 
-  it('defaults dueAt to issuedAt + 20 days when creating an invoice without dueAt', async () => {
+  it('defaults dueAt to issuedAt + 25 days when creating an invoice without dueAt', async () => {
     await ctx.service.createInvoice(actorId, {
       folio: ' FAC-100 ',
       clientId,
@@ -137,7 +145,7 @@ describe('BillingService', () => {
           folio: 'FAC-100',
           paymentStatus: 'UNPAID',
           issuedAt: new Date('2026-11-01T00:00:00.000Z'),
-          dueAt: new Date('2026-11-21T00:00:00.000Z'),
+          dueAt: new Date('2026-11-26T00:00:00.000Z'),
         }),
       }),
     );
@@ -339,9 +347,41 @@ describe('BillingService', () => {
     expect(accounts[0]).toMatchObject({
       id: clientId,
       totalDebt: 600,
+      totalPaid: 900,
+      overdueDebt: 600,
       activeInvoicesCount: 1,
+      overdueInvoicesCount: 1,
+      monthlyUnpaidCount: 1,
+      technicalServiceUnpaidCount: 0,
       totalInvoicesCount: 2,
     });
+  });
+
+  it('paginates invoices on the server with skip/take and clamps out-of-range pages', async () => {
+    ctx.prisma.invoice.count.mockResolvedValueOnce(60);
+    const result = await ctx.service.listInvoices({ page: 2, pageSize: 25 });
+    expect(ctx.prisma.invoice.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ skip: 25, take: 25 }),
+    );
+    expect(result.pagination).toEqual({
+      page: 2,
+      pageSize: 25,
+      total: 60,
+      totalPages: 3,
+    });
+    expect(result.items).toHaveLength(1);
+
+    ctx.prisma.invoice.count.mockResolvedValueOnce(20);
+    const clamped = await ctx.service.listInvoices({ page: 5, pageSize: 25 });
+    expect(clamped.pagination).toEqual({
+      page: 1,
+      pageSize: 25,
+      total: 20,
+      totalPages: 1,
+    });
+    expect(ctx.prisma.invoice.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ skip: 0, take: 25 }),
+    );
   });
 
   it('auto-sets suspendedAt when suspending and clears it when reactivating', async () => {

@@ -26,11 +26,14 @@ import {
   UpdateSharedTechnicianAccessOrderSchema,
   InvoiceSchema,
   InvoiceDetailSchema,
+  InvoicePaginationSchema,
   CreateInvoiceSchema,
   UpdateInvoiceSchema,
   RecordInvoicePaymentSchema,
   BillingClientAccountSchema,
   UpdateBillingClientAccountSchema,
+  BillingImportPreviewSchema,
+  BillingImportApplyResultSchema,
   TechnicalReportResponseSchema,
   TechnicalReportOrderSchema,
   UpdateOrderDhlShippingSchema,
@@ -56,6 +59,7 @@ const updateSharedTechnicianAccessOrderSchema = toJsonSchema(
 );
 const invoiceSchema = toJsonSchema(InvoiceSchema, schemaConfig);
 const invoiceDetailSchema = toJsonSchema(InvoiceDetailSchema, schemaConfig);
+const invoicePaginationSchema = toJsonSchema(InvoicePaginationSchema, schemaConfig);
 const createInvoiceSchema = toJsonSchema(CreateInvoiceSchema, schemaConfig);
 const updateInvoiceSchema = toJsonSchema(UpdateInvoiceSchema, schemaConfig);
 const recordInvoicePaymentSchema = toJsonSchema(RecordInvoicePaymentSchema, schemaConfig);
@@ -64,6 +68,8 @@ const updateBillingClientAccountSchema = toJsonSchema(
   UpdateBillingClientAccountSchema,
   schemaConfig,
 );
+const billingImportPreviewSchema = toJsonSchema(BillingImportPreviewSchema, schemaConfig);
+const billingImportApplyResultSchema = toJsonSchema(BillingImportApplyResultSchema, schemaConfig);
 const technicalReportResponseSchema = toJsonSchema(TechnicalReportResponseSchema, schemaConfig);
 const technicalReportOrderSchema = toJsonSchema(TechnicalReportOrderSchema, schemaConfig);
 const updateOrderDhlShippingSchema = toJsonSchema(UpdateOrderDhlShippingSchema, schemaConfig);
@@ -693,13 +699,22 @@ export const openApiDocument = {
     '/api/v1/billing/invoices': {
       get: {
         operationId: 'listBillingInvoices',
-        summary: 'List invoices with derived paid/balance metrics (ADMIN or BILLING)',
+        summary: 'List paginated invoices with derived paid/balance metrics (ADMIN or BILLING)',
         responses: {
           '200': {
-            description: 'List of invoices',
+            description: 'Paginated list of invoices',
             content: {
               'application/json': {
-                schema: { type: 'object', properties: { data: { type: 'array', items: invoiceSchema } } },
+                schema: {
+                  type: 'object',
+                  properties: {
+                    data: { type: 'array', items: invoiceSchema },
+                    meta: {
+                      type: 'object',
+                      properties: { pagination: invoicePaginationSchema },
+                    },
+                  },
+                },
               },
             },
           },
@@ -854,6 +869,52 @@ export const openApiDocument = {
           '401': { description: 'Unauthorized' },
           '403': { description: 'Forbidden - requires billing:manage' },
           '404': { description: 'Client not found' },
+        },
+      },
+    },
+    '/api/v1/billing/imports/preview': {
+      post: {
+        operationId: 'previewBillingExcelImport',
+        summary: 'Preview changes from an ERP clients or collections Excel workbook (ADMIN or BILLING)',
+        requestBody: {
+          required: true,
+          content: {
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {
+              schema: { type: 'string', format: 'binary' },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Preview of detected Excel changes without modifying the database',
+            content: { 'application/json': { schema: billingImportPreviewSchema } },
+          },
+          '400': { description: 'Invalid or unsupported Excel workbook' },
+          '401': { description: 'Unauthorized' },
+          '403': { description: 'Forbidden - requires billing:manage' },
+        },
+      },
+    },
+    '/api/v1/billing/imports/apply': {
+      post: {
+        operationId: 'applyBillingExcelImport',
+        summary: 'Apply an ERP clients or collections Excel workbook import (ADMIN or BILLING)',
+        requestBody: {
+          required: true,
+          content: {
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {
+              schema: { type: 'string', format: 'binary' },
+            },
+          },
+        },
+        responses: {
+          '201': {
+            description: 'Import applied successfully',
+            content: { 'application/json': { schema: billingImportApplyResultSchema } },
+          },
+          '400': { description: 'Invalid or unsupported Excel workbook' },
+          '401': { description: 'Unauthorized' },
+          '403': { description: 'Forbidden - requires billing:manage' },
         },
       },
     },
