@@ -5,9 +5,12 @@ import { AppError } from '../../shared/errors.js';
 export const clientSelection = {
   id: true,
   clientSheetId: true,
+  erpClientId: true,
   name: true,
   legalName: true,
+  rfc: true,
   platformClient: true,
+  contactName: true,
   contactPhone: true,
   accountStatus: true,
   suspendedAt: true,
@@ -19,7 +22,9 @@ export type SelectedClientRecord = Prisma.ClientGetPayload<{ select: typeof clie
 
 export interface ClientAccountPatch {
   legalName?: string | null | undefined;
+  rfc?: string | null | undefined;
   platformClient?: string | null | undefined;
+  contactName?: string | null | undefined;
   contactPhone?: string | null | undefined;
   accountStatus?: ClientAccountStatus | undefined;
   paymentPromiseDate?: string | null | undefined;
@@ -29,9 +34,12 @@ export function serializeClient(record: SelectedClientRecord): Client {
   return {
     id: record.id,
     clientSheetId: record.clientSheetId,
+    erpClientId: record.erpClientId,
     name: record.name,
     legalName: record.legalName,
+    rfc: record.rfc,
     platformClient: record.platformClient,
+    contactName: record.contactName,
     contactPhone: record.contactPhone,
     accountStatus: record.accountStatus,
     suspendedAt: record.suspendedAt ? record.suspendedAt.toISOString() : null,
@@ -63,8 +71,12 @@ export function buildClientAccountUpdateData(
 
   const data: Prisma.ClientUpdateInput = {};
   if (input.legalName !== undefined) data.legalName = normalizeNullableText(input.legalName);
+  if (input.rfc !== undefined) data.rfc = normalizeNullableUpperText(input.rfc);
   if (input.platformClient !== undefined) {
     data.platformClient = normalizeNullableText(input.platformClient);
+  }
+  if (input.contactName !== undefined) {
+    data.contactName = normalizeNullableText(input.contactName);
   }
   if (input.contactPhone !== undefined) {
     data.contactPhone = normalizeNullableText(input.contactPhone);
@@ -106,8 +118,12 @@ export function buildClientAccountCreateData(
 
   const data: Partial<Prisma.ClientCreateInput> = {};
   if (input.legalName !== undefined) data.legalName = normalizeNullableText(input.legalName);
+  if (input.rfc !== undefined) data.rfc = normalizeNullableUpperText(input.rfc);
   if (input.platformClient !== undefined) {
     data.platformClient = normalizeNullableText(input.platformClient);
+  }
+  if (input.contactName !== undefined) {
+    data.contactName = normalizeNullableText(input.contactName);
   }
   if (input.contactPhone !== undefined) {
     data.contactPhone = normalizeNullableText(input.contactPhone);
@@ -126,4 +142,9 @@ function normalizeNullableText(value: string | null): string | null {
   if (value === null) return null;
   const trimmed = value.trim();
   return trimmed.length === 0 ? null : trimmed;
+}
+
+function normalizeNullableUpperText(value: string | null): string | null {
+  const normalized = normalizeNullableText(value);
+  return normalized === null ? null : normalized.toUpperCase();
 }

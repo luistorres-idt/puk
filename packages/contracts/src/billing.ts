@@ -48,7 +48,7 @@ const positiveMoneyAmount = v.pipe(
   ),
 );
 
-export const DEFAULT_INVOICE_DUE_DAYS = 20;
+export const DEFAULT_INVOICE_DUE_DAYS = 25;
 
 export const InvoiceTypeSchema = v.picklist(['MONTHLY', 'TECHNICAL_SERVICE']);
 export const InvoicePaymentStatusSchema = v.picklist(['UNPAID', 'PAID']);
@@ -122,6 +122,16 @@ export const InvoicePaymentParamsSchema = v.object({
   paymentId: id,
 });
 
+const positiveQueryInteger = (max: number) =>
+  v.pipe(
+    v.string(),
+    v.trim(),
+    v.regex(/^\d+$/, 'Debe ser un número entero positivo.'),
+    v.transform((value) => Number.parseInt(value, 10)),
+    v.minValue(1),
+    v.maxValue(max),
+  );
+
 export const InvoiceListQuerySchema = v.object({
   clientId: v.optional(id),
   paymentStatus: v.optional(InvoicePaymentStatusSchema),
@@ -133,12 +143,23 @@ export const InvoiceListQuerySchema = v.object({
     ),
   ),
   search: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(200))),
+  page: v.optional(positiveQueryInteger(100_000)),
+  pageSize: v.optional(positiveQueryInteger(100)),
+});
+
+export const InvoicePaginationSchema = v.object({
+  page: v.number(),
+  pageSize: v.number(),
+  total: v.number(),
+  totalPages: v.number(),
 });
 
 export const UpdateBillingClientAccountSchema = v.pipe(
   v.strictObject({
     legalName: optionalNullableString(250),
+    rfc: optionalNullableString(20),
     platformClient: optionalNullableString(200),
+    contactName: optionalNullableString(200),
     contactPhone: optionalNullableString(50),
     accountStatus: v.optional(ClientAccountStatusSchema),
     paymentPromiseDate: optionalNullableIsoDate,
@@ -146,7 +167,9 @@ export const UpdateBillingClientAccountSchema = v.pipe(
   v.check(
     (input) =>
       input.legalName !== undefined ||
+      input.rfc !== undefined ||
       input.platformClient !== undefined ||
+      input.contactName !== undefined ||
       input.contactPhone !== undefined ||
       input.accountStatus !== undefined ||
       input.paymentPromiseDate !== undefined,
@@ -209,8 +232,60 @@ export const InvoiceDetailSchema = v.object({
 export const BillingClientAccountSchema = v.object({
   ...ClientSchema.entries,
   totalDebt: v.number(),
+  totalPaid: v.number(),
+  overdueDebt: v.number(),
   activeInvoicesCount: v.number(),
+  overdueInvoicesCount: v.number(),
+  monthlyUnpaidCount: v.number(),
+  technicalServiceUnpaidCount: v.number(),
+  oldestOverdueDays: v.nullable(v.number()),
   totalInvoicesCount: v.number(),
+});
+
+export const BillingImportKindSchema = v.picklist(['ERP_CLIENTS', 'COLLECTIONS_WORKBOOK']);
+
+export const BILLING_IMPORT_KIND_LABELS: Record<BillingImportKind, string> = {
+  ERP_CLIENTS: 'Catálogo de clientes (ERP)',
+  COLLECTIONS_WORKBOOK: 'Cobranza y facturas (CONTACTO / ADEUDO)',
+};
+
+export const BillingImportSummarySchema = v.object({
+  clientsToCreate: v.number(),
+  clientsToUpdate: v.number(),
+  clientsUnchanged: v.number(),
+  emailsToAdd: v.number(),
+  ignoredPlaceholderEmails: v.number(),
+  invoicesToCreate: v.number(),
+  invoicesToUpdate: v.number(),
+  invoicesUnchanged: v.number(),
+  paymentsToRecord: v.number(),
+  totalPaymentAmountToRecord: v.number(),
+  warningsCount: v.number(),
+});
+
+export const BillingImportSampleChangeSchema = v.object({
+  entity: v.picklist(['CLIENT', 'INVOICE', 'PAYMENT']),
+  action: v.picklist(['CREATE', 'UPDATE', 'PAYMENT']),
+  label: v.string(),
+  detail: v.string(),
+});
+
+export const BillingImportPreviewSchema = v.object({
+  kind: BillingImportKindSchema,
+  fileName: v.nullable(v.string()),
+  sheetsDetected: v.array(v.string()),
+  summary: BillingImportSummarySchema,
+  sampleChanges: v.array(BillingImportSampleChangeSchema),
+  warnings: v.array(v.string()),
+});
+
+export const BillingImportApplyResultSchema = v.object({
+  kind: BillingImportKindSchema,
+  fileName: v.nullable(v.string()),
+  sheetsDetected: v.array(v.string()),
+  summary: BillingImportSummarySchema,
+  warnings: v.array(v.string()),
+  appliedAt: v.string(),
 });
 
 export type InvoiceType = v.InferOutput<typeof InvoiceTypeSchema>;
@@ -219,9 +294,15 @@ export type CreateInvoice = v.InferInput<typeof CreateInvoiceSchema>;
 export type UpdateInvoice = v.InferInput<typeof UpdateInvoiceSchema>;
 export type RecordInvoicePayment = v.InferInput<typeof RecordInvoicePaymentSchema>;
 export type InvoiceListQuery = v.InferOutput<typeof InvoiceListQuerySchema>;
+export type InvoicePagination = v.InferOutput<typeof InvoicePaginationSchema>;
 export type UpdateBillingClientAccount = v.InferInput<typeof UpdateBillingClientAccountSchema>;
 export type InvoicePayment = v.InferOutput<typeof InvoicePaymentSchema>;
 export type InvoiceClientSummary = v.InferOutput<typeof InvoiceClientSummarySchema>;
 export type Invoice = v.InferOutput<typeof InvoiceSchema>;
 export type InvoiceDetail = v.InferOutput<typeof InvoiceDetailSchema>;
 export type BillingClientAccount = v.InferOutput<typeof BillingClientAccountSchema>;
+export type BillingImportKind = v.InferOutput<typeof BillingImportKindSchema>;
+export type BillingImportSummary = v.InferOutput<typeof BillingImportSummarySchema>;
+export type BillingImportSampleChange = v.InferOutput<typeof BillingImportSampleChangeSchema>;
+export type BillingImportPreview = v.InferOutput<typeof BillingImportPreviewSchema>;
+export type BillingImportApplyResult = v.InferOutput<typeof BillingImportApplyResultSchema>;

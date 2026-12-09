@@ -25,6 +25,8 @@ const service = {
   updateClientAccount: vi.fn(),
   addClientEmail: vi.fn(),
   removeClientEmail: vi.fn(),
+  previewExcelImport: vi.fn(),
+  applyExcelImport: vi.fn(),
 };
 
 function makeApp(role: Role = 'BILLING') {
@@ -51,6 +53,10 @@ describe('billing HTTP router & RBAC', () => {
     for (const mock of Object.values(service)) {
       mock.mockResolvedValue({ ok: true });
     }
+    service.listInvoices.mockResolvedValue({
+      items: [],
+      pagination: { page: 1, pageSize: 25, total: 0, totalPages: 1 },
+    });
   });
 
   it.each(['ADMIN', 'BILLING'] as const)('allows %s to access billing endpoints', async (role) => {
@@ -119,6 +125,25 @@ describe('billing HTTP router & RBAC', () => {
           .set('Authorization', 'Bearer x')
       ).status,
     ).toBe(200);
+    expect(
+      (
+        await request(app)
+          .post('/billing/imports/preview')
+          .set('Authorization', 'Bearer x')
+          .set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+          .set('x-file-name', encodeURIComponent('Clientes Morosos.xlsx'))
+          .send(Buffer.from('fake-xlsx'))
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request(app)
+          .post('/billing/imports/apply')
+          .set('Authorization', 'Bearer x')
+          .set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+          .send(Buffer.from('fake-xlsx'))
+      ).status,
+    ).toBe(201);
   });
 
   it('rejects TECHNICIAN on all billing routes with 403', async () => {

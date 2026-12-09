@@ -1,10 +1,13 @@
 import {
   DEFAULT_INVOICE_DUE_DAYS,
   type BillingClientAccount,
+  type BillingImportApplyResult,
+  type BillingImportPreview,
   type CreateInvoice,
   type Invoice,
   type InvoiceDetail,
   type InvoiceListQuery,
+  type InvoicePagination,
   type InvoicePayment,
   type RecordInvoicePayment,
   type SaveClientEmail,
@@ -18,6 +21,7 @@ import {
   clientSelection,
   serializeClient,
 } from '../clients/index.js';
+import { BillingImportService } from './billing-import.service.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -65,7 +69,9 @@ const billingClientSelection = {
   invoices: {
     where: { deletedAt: null },
     select: {
+      invoiceType: true,
       paymentStatus: true,
+      dueAt: true,
       totalAmount: true,
       payments: { select: { amount: true } },
     },
@@ -76,11 +82,34 @@ type InvoiceDetailRecord = Prisma.InvoiceGetPayload<{ select: typeof invoiceDeta
 type BillingClientRecord = Prisma.ClientGetPayload<{ select: typeof billingClientSelection }>;
 
 export class BillingService {
-  public constructor(private readonly prisma: PrismaClient) {}
+  private readonly importService: BillingImportService;
 
-  public async listInvoices(query: InvoiceListQuery = {}): Promise<Invoice[]> {
+  public constructor(private readonly prisma: PrismaClient) {
+    this.importService = new BillingImportService(prisma);
+  }
+
+  public previewExcelImport(
+    buffer: Buffer,
+    fileName: string | null = null,
+  ): Promise<BillingImportPreview> {
+    return this.importService.previewExcel(buffer, fileName);
+  }
+
+  public applyExcelImport(
+    actorUserId: string,
+    buffer: Buffer,
+    fileName: string | null = null,
+  ): Promise<BillingImportApplyResult> {
+    return this.importService.applyExcel(actorUserId, buffer, fileName);
+  }
+
+  public async listInvoices(
+    query: InvoiceListQuery = {},
+  ): Promise<{ items: Invoice[]; pagination: InvoicePagination }> {
     const now = new Date();
     const search = query.search?.trim();
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? 25;
     const where: Prisma.InvoiceWhereInput = {
       deletedAt: null,
       ...(query.clientId ? { clientId: query.clientId } : {}),
@@ -98,13 +127,26 @@ export class BillingService {
         : {}),
     };
 
+    const total = await this.prisma.invoice.count({ where });
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const effectivePage = Math.min(page, totalPages);
     const records = await this.prisma.invoice.findMany({
       where,
       orderBy: [{ issuedAt: 'desc' }, { createdAt: 'desc' }],
+      skip: (effectivePage - 1) * pageSize,
+      take: pageSize,
       select: invoiceDetailSelection,
     });
 
-    return records.map((record) => serializeInvoiceSummary(record, now));
+    return {
+      items: records.map((record) => serializeInvoiceSummary(record, now)),
+      pagination: {
+        page: effectivePage,
+        pageSize,
+        total,
+        totalPages,
+      },
+    };
   }
 
   public async getInvoice(id: string): Promise<InvoiceDetail> {
@@ -405,7 +447,8 @@ export class BillingService {
       orderBy: { name: 'asc' },
       select: billingClientSelection,
     });
-    return records.map(serializeBillingClientAccount);
+    const now = new Date();
+    return records.map((record) => serializeBillingClientAccount(record, now));
   }
 
   public async updateClientAccount(
@@ -601,24 +644,51 @@ function serializeInvoiceDetail(record: InvoiceDetailRecord): InvoiceDetail {
   return { ...summary, payments };
 }
 
-function serializeBillingClientAccount(record: BillingClientRecord): BillingClientAccount {
+function serializeBillingClientAccount(
+  record: BillingClientRecord,
+  now = new Date(),
+): BillingClientAccount {
   let totalDebtCents = 0;
+  let totalPaidCents = 0;
+  let overdueDebtCents = 0;
   let activeInvoicesCount = 0;
+  let overdueInvoicesCount = 0;
+  let monthlyUnpaidCount = 0;
+  let technicalServiceUnpaidCount = 0;
+  let oldestOverdueDays: number | null = null;
+  const nowMs = now.getTime();
 
   for (const invoice of record.invoices) {
     const totalCents = toCents(invoice.totalAmount);
     const paidCents = sumPaymentCents(invoice.payments);
     const balanceCents = Math.max(0, totalCents - paidCents);
     totalDebtCents += balanceCents;
+    totalPaidCents += paidCents;
     if (invoice.paymentStatus === 'UNPAID') {
       activeInvoicesCount += 1;
+      if (invoice.invoiceType === 'MONTHLY') monthlyUnpaidCount += 1;
+      if (invoice.invoiceType === 'TECHNICAL_SERVICE') technicalServiceUnpaidCount += 1;
+      if (invoice.dueAt.getTime() < nowMs) {
+        overdueInvoicesCount += 1;
+        overdueDebtCents += balanceCents;
+        const overdueDays = Math.max(1, Math.floor((nowMs - invoice.dueAt.getTime()) / MS_PER_DAY));
+        if (oldestOverdueDays === null || overdueDays > oldestOverdueDays) {
+          oldestOverdueDays = overdueDays;
+        }
+      }
     }
   }
 
   return {
     ...serializeClient(record),
     totalDebt: fromCents(totalDebtCents),
+    totalPaid: fromCents(totalPaidCents),
+    overdueDebt: fromCents(overdueDebtCents),
     activeInvoicesCount,
+    overdueInvoicesCount,
+    monthlyUnpaidCount,
+    technicalServiceUnpaidCount,
+    oldestOverdueDays,
     totalInvoicesCount: record.invoices.length,
   };
 }

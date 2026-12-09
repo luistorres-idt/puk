@@ -145,11 +145,39 @@ describe('billing and extended client contracts', () => {
         paymentStatus: 'UNPAID',
         overdueOnly: 'true',
         search: ' FAC ',
+        page: '2',
+        pageSize: '50',
       }),
     ).toEqual({
       paymentStatus: 'UNPAID',
       overdueOnly: true,
       search: 'FAC',
+      page: 2,
+      pageSize: 50,
+    });
+
+    expect(v.safeParse(InvoiceListQuerySchema, { pageSize: '101' }).success).toBe(false);
+  });
+
+  it('accepts rfc and contactName on client updates', () => {
+    expect(
+      v.parse(UpdateBillingClientAccountSchema, {
+        rfc: ' CMA920907GJ0 ',
+        contactName: ' Susana Martinez ',
+      }),
+    ).toEqual({
+      rfc: 'CMA920907GJ0',
+      contactName: 'Susana Martinez',
+    });
+
+    expect(
+      v.parse(UpdateClientSchema, {
+        rfc: '  ',
+        contactName: 'Laura Pérez',
+      }),
+    ).toEqual({
+      rfc: null,
+      contactName: 'Laura Pérez',
     });
   });
 });

@@ -40,7 +40,9 @@ const message = useMessage();
 const newName = ref('');
 const name = ref('');
 const legalName = ref('');
+const rfc = ref('');
 const platformClient = ref('');
+const contactName = ref('');
 const contactPhone = ref('');
 const accountStatus = ref<ClientAccountStatus>('ACTIVE');
 const paymentPromiseDate = ref<number | null>(null);
@@ -64,7 +66,9 @@ const accountStatusOptions = (
 watch(selected, (client) => {
   name.value = client?.name ?? '';
   legalName.value = client?.legalName ?? '';
+  rfc.value = client?.rfc ?? '';
   platformClient.value = client?.platformClient ?? '';
+  contactName.value = client?.contactName ?? '';
   contactPhone.value = client?.contactPhone ?? '';
   accountStatus.value = client?.accountStatus ?? 'ACTIVE';
   paymentPromiseDate.value = client?.paymentPromiseDate
@@ -96,7 +100,9 @@ async function saveClientProfile(): Promise<void> {
   const ok = await updateDetails(selected.value.id, {
     name: name.value,
     legalName: legalName.value.trim() || null,
+    rfc: rfc.value.trim() || null,
     platformClient: platformClient.value.trim() || null,
+    contactName: contactName.value.trim() || null,
     contactPhone: contactPhone.value.trim() || null,
     accountStatus: accountStatus.value,
     paymentPromiseDate:
@@ -203,12 +209,28 @@ onMounted(() => {
                       placeholder="Razón social"
                     />
                   </n-form-item>
+                  <n-form-item label="RFC">
+                    <n-input
+                      v-model:value="rfc"
+                      :disabled="saving"
+                      :maxlength="20"
+                      placeholder="RFC"
+                    />
+                  </n-form-item>
                   <n-form-item label="Cliente plataforma">
                     <n-input
                       v-model:value="platformClient"
                       :disabled="saving"
                       :maxlength="200"
                       placeholder="Usuario / cuenta en plataforma"
+                    />
+                  </n-form-item>
+                  <n-form-item label="Persona de contacto">
+                    <n-input
+                      v-model:value="contactName"
+                      :disabled="saving"
+                      :maxlength="200"
+                      placeholder="Nombre de contacto"
                     />
                   </n-form-item>
                   <n-form-item label="Celular">

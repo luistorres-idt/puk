@@ -15,6 +15,8 @@ vi.mock('./api.js', () => ({
   updateBillingClient: vi.fn(),
   addBillingClientEmail: vi.fn(),
   removeBillingClientEmail: vi.fn(),
+  previewBillingExcelImport: vi.fn(),
+  applyBillingExcelImport: vi.fn(),
 }));
 
 const invoiceSummary: Invoice = {
@@ -52,23 +54,35 @@ const invoiceDetail: InvoiceDetail = {
 const billingClient: BillingClientAccount = {
   id: '00000000-0000-4000-8000-000000000001',
   clientSheetId: 'C1',
+  erpClientId: '1001',
   name: 'Acme',
   legalName: 'Acme S.A.',
+  rfc: 'ACM010101AAA',
   platformClient: 'acme-plat',
+  contactName: 'Susana Martinez',
   contactPhone: '6621234567',
   accountStatus: 'ACTIVE',
   suspendedAt: null,
   paymentPromiseDate: null,
   emails: [],
   totalDebt: 600,
+  totalPaid: 400,
+  overdueDebt: 600,
   activeInvoicesCount: 1,
+  overdueInvoicesCount: 1,
+  monthlyUnpaidCount: 1,
+  technicalServiceUnpaidCount: 0,
+  oldestOverdueDays: 5,
   totalInvoicesCount: 1,
 };
 
 describe('useBilling composable', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    vi.mocked(billingApi.listInvoices).mockResolvedValue([invoiceSummary]);
+    vi.mocked(billingApi.listInvoices).mockResolvedValue({
+      items: [invoiceSummary],
+      pagination: { page: 1, pageSize: 25, total: 1, totalPages: 1 },
+    });
     vi.mocked(billingApi.listBillingClients).mockResolvedValue([billingClient]);
   });
 
@@ -118,5 +132,49 @@ describe('useBilling composable', () => {
 
     expect(updated?.accountStatus).toBe('SUSPENDED');
     expect(state.clients.value[0]?.suspendedAt).toBe('2026-11-18T00:00:00.000Z');
+  });
+
+  it('previews and applies Excel imports and refreshes billing data', async () => {
+    const file = new File([new Uint8Array([1, 2, 3])], 'Clientes Morosos.xlsx');
+    const summary = {
+      clientsToCreate: 2,
+      clientsToUpdate: 1,
+      clientsUnchanged: 0,
+      emailsToAdd: 2,
+      ignoredPlaceholderEmails: 1,
+      invoicesToCreate: 3,
+      invoicesToUpdate: 1,
+      invoicesUnchanged: 0,
+      paymentsToRecord: 2,
+      totalPaymentAmountToRecord: 1500,
+      warningsCount: 0,
+    };
+    vi.mocked(billingApi.previewBillingExcelImport).mockResolvedValue({
+      kind: 'COLLECTIONS_WORKBOOK',
+      fileName: 'Clientes Morosos.xlsx',
+      sheetsDetected: ['CONTACTO', 'ADEUDO'],
+      summary,
+      sampleChanges: [],
+      warnings: [],
+    });
+    vi.mocked(billingApi.applyBillingExcelImport).mockResolvedValue({
+      kind: 'COLLECTIONS_WORKBOOK',
+      fileName: 'Clientes Morosos.xlsx',
+      sheetsDetected: ['CONTACTO', 'ADEUDO'],
+      summary,
+      warnings: [],
+      appliedAt: '2026-12-08T14:00:00.000Z',
+    });
+
+    const state = useBilling();
+    const preview = await state.previewExcelImport(file);
+    expect(preview?.kind).toBe('COLLECTIONS_WORKBOOK');
+    expect(state.importPreview.value?.summary.invoicesToCreate).toBe(3);
+
+    const applied = await state.applyExcelImport(file);
+    expect(applied?.summary.paymentsToRecord).toBe(2);
+    expect(state.importPreview.value).toBeNull();
+    expect(billingApi.listInvoices).toHaveBeenCalledOnce();
+    expect(billingApi.listBillingClients).toHaveBeenCalledOnce();
   });
 });
