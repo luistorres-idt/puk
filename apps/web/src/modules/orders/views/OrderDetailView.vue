@@ -12,7 +12,6 @@ import {
   NSpin,
   NTabPane,
   NTabs,
-  NTag,
   useMessage,
 } from 'naive-ui';
 import { MAX_ORDER_NOTES_LENGTH, canAddOrderItems, type OrderServiceType } from '@puk/contracts';
@@ -27,7 +26,13 @@ import OrderReportCard from '../components/OrderReportCard.vue';
 import TechnicianInvoiceCard from '../components/TechnicianInvoiceCard.vue';
 import OrderSyncTab from '../components/OrderSyncTab.vue';
 import { useOrderMedia } from '../composables/useOrderMedia.js';
-import { formatOrderStatus, formatServiceType, orderStatusTagType } from '../formatters.js';
+import {
+  formatDateTimeMx,
+  formatMxn,
+  formatOrderStatus,
+  formatServiceType,
+  orderStatusIndicatorStyle,
+} from '../formatters.js';
 import AppLayout from '@/shared/layouts/AppLayout.vue';
 import { extractApiErrorMessage } from '@/shared/http/client.js';
 import { TechnicianSelect } from '@/modules/technicians';
@@ -343,7 +348,7 @@ async function handleRequestCorrection() {
   }
 }
 
-const statusColor = orderStatusTagType;
+const statusStyle = orderStatusIndicatorStyle;
 </script>
 
 <template>
@@ -376,9 +381,17 @@ const statusColor = orderStatusTagType;
             <h1 class="text-2xl font-bold text-slate-800">
               Orden <span class="font-mono text-indigo-700">{{ order.folio }}</span>
             </h1>
-            <n-tag :type="statusColor(order.status)" round>
+            <span
+              class="inline-flex items-center gap-1.5 text-xs"
+              :class="statusStyle(order.status).text"
+            >
+              <span
+                class="h-1.5 w-1.5 rounded-full shrink-0"
+                :class="statusStyle(order.status).dot"
+                aria-hidden="true"
+              />
               {{ formatOrderStatus(order.status) }}
-            </n-tag>
+            </span>
           </div>
 
           <!-- Actions -->
@@ -408,10 +421,6 @@ const statusColor = orderStatusTagType;
               @click="router.push(`/orders/${order.id}/execute`)"
             >
               Modo Técnico →
-            </n-button>
-
-            <n-button v-if="canManagePricing" type="primary" secondary @click="openPricingModal">
-              {{ isOrderFinalized ? 'Ajustar Precios' : 'Configurar Tarifas' }}
             </n-button>
 
             <n-button
@@ -500,7 +509,7 @@ const statusColor = orderStatusTagType;
         />
 
         <!-- General Order Information -->
-        <n-card class="shadow-sm">
+        <n-card>
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
             <div>
               <span class="text-xs text-slate-500 block">Cliente</span>
@@ -511,14 +520,12 @@ const statusColor = orderStatusTagType;
             </div>
             <div>
               <span class="text-xs text-slate-500 block">Tipo de Servicio</span>
-              <div class="flex flex-wrap gap-1 mt-1">
-                <n-tag v-for="svc in distinctServices" :key="svc" size="small" type="info" round>
-                  {{ formatServiceType(svc) }}
-                </n-tag>
-                <span v-if="distinctServices.length === 0" class="text-slate-400 italic">
-                  Sin servicios definidos
-                </span>
-              </div>
+              <span v-if="distinctServices.length > 0" class="font-medium text-slate-800 mt-0.5 block">
+                {{ distinctServices.map(formatServiceType).join(', ') }}
+              </span>
+              <span v-else class="text-slate-400 italic mt-0.5 block">
+                Sin servicios definidos
+              </span>
               <span class="text-xs text-slate-500 block mt-1">
                 {{ order.isHomeService ? 'A domicilio' : 'En taller' }}
                 {{ order.serviceAddress ? `(${order.serviceAddress})` : '' }}
@@ -530,12 +537,12 @@ const statusColor = orderStatusTagType;
                 order.technician?.name || 'Sin asignar'
               }}</span>
               <span class="text-xs text-slate-400 block">
-                Cita: {{ new Date(order.scheduledAt).toLocaleString() }}
+                Cita: {{ formatDateTimeMx(order.scheduledAt) }}
               </span>
               <div v-if="canManagePricing && !order.pricingBreakdown" class="mt-1">
                 <button
                   type="button"
-                  class="text-[11px] text-blue-600 hover:text-blue-800 font-medium hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  class="text-[11px] text-blue-700 hover:text-blue-800 font-medium hover:underline inline-flex items-center gap-1 cursor-pointer"
                   @click="openPricingModal"
                 >
                   <span>{{
@@ -552,102 +559,108 @@ const statusColor = orderStatusTagType;
             v-if="order.pricingBreakdown"
             class="mt-4 pt-3 border-t border-slate-100 text-xs text-slate-600"
           >
-            <!-- Warning banner if any tariff was $0 / missing -->
+            <!-- Warning note if any tariff was $0 / missing -->
             <div
               v-if="pricingWarnings.length > 0"
-              class="mb-3 p-2.5 bg-amber-50 border border-amber-300 rounded text-amber-900 text-xs"
+              class="mb-3 border-l-2 border-amber-500 pl-3 py-1 text-amber-700 text-xs"
             >
-              <div class="font-bold flex items-center gap-1.5 text-amber-800 mb-1">
-                <span>⚠️</span>
-                <span>Aviso de tarifas no configuradas para el técnico:</span>
-              </div>
-              <ul class="list-disc list-inside space-y-0.5 pl-1">
+              <p class="font-semibold mb-0.5">Tarifas no configuradas para el técnico</p>
+              <ul class="list-disc list-inside space-y-0.5">
                 <li v-for="(warn, wIdx) in pricingWarnings" :key="wIdx">
                   {{ warn }}
                 </li>
               </ul>
             </div>
 
-            <div class="flex justify-between items-center mb-1">
+            <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-2 mb-2">
               <div class="flex flex-wrap items-center gap-2">
-                <strong class="text-slate-700">Desglose de Liquidación Técnica:</strong>
+                <strong class="text-slate-800">Desglose de liquidación</strong>
                 <n-button
                   v-if="canManagePricing"
                   size="tiny"
-                  type="primary"
                   secondary
                   @click="openPricingModal"
                 >
-                  {{ isOrderFinalized ? 'Ajustar Precios' : 'Configurar Tarifas' }}
+                  {{ isOrderFinalized ? 'Ajustar precios' : 'Configurar tarifas' }}
                 </n-button>
-                <n-tag v-else-if="isInvoiceLocked" size="tiny" type="success">
-                  Precios bloqueados: factura enviada
-                </n-tag>
-                <n-tag v-else-if="isPayoutLocked" size="tiny" type="success">
-                  Precios bloqueados: cuenta consolidada
+                <span v-else-if="isInvoiceLocked" class="text-xs text-slate-500">
+                  · Bloqueado por factura
+                </span>
+                <span v-else-if="isPayoutLocked" class="text-xs text-slate-500">
+                  · Bloqueado en cuenta
                   <template v-if="order.nonInvoicingPayoutBatchCode">
-                    ({{ order.nonInvoicingPayoutBatchCode }})
+                    {{ order.nonInvoicingPayoutBatchCode }}
                   </template>
-                </n-tag>
+                </span>
               </div>
-              <div class="text-right">
-                <span class="font-bold text-slate-800 text-sm block">
-                  Total: ${{ Number(order.pricingTotal ?? 0).toFixed(2) }} MXN
-                </span>
-                <span
-                  v-if="order.technician?.issuesInvoice === false"
-                  class="text-[11px] text-slate-500 block"
-                >
-                  Sin IVA · técnico no factura
-                </span>
-                <span
-                  v-else-if="order.pricingIvaAmount && order.pricingTotalWithIva"
-                  class="text-[11px] text-slate-500 block"
-                >
-                  IVA (16%): ${{ Number(order.pricingIvaAmount).toFixed(2) }} &bull; Total con IVA:
-                  <strong>${{ Number(order.pricingTotalWithIva).toFixed(2) }} MXN</strong>
-                </span>
+              <div class="sm:text-right">
+                <template v-if="order.technician?.issuesInvoice === false">
+                  <span class="font-bold text-slate-900 text-sm font-mono block">
+                    Total: {{ formatMxn(order.pricingTotal) }} MXN
+                  </span>
+                  <span class="text-[11px] text-slate-500 block">
+                    Sin IVA · técnico no factura
+                  </span>
+                </template>
+                <template v-else-if="order.pricingIvaAmount && order.pricingTotalWithIva">
+                  <span class="font-bold text-slate-900 text-sm font-mono block">
+                    Total con IVA: {{ formatMxn(order.pricingTotalWithIva) }} MXN
+                  </span>
+                  <span class="text-[11px] text-slate-500 font-mono block">
+                    Subtotal {{ formatMxn(order.pricingTotal) }} · IVA 16%
+                    {{ formatMxn(order.pricingIvaAmount) }}
+                  </span>
+                </template>
+                <template v-else>
+                  <span class="font-bold text-slate-900 text-sm font-mono block">
+                    Subtotal: {{ formatMxn(order.pricingTotal) }} MXN
+                  </span>
+                </template>
               </div>
             </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 mt-2">
+
+            <div class="border-y border-slate-200 divide-y divide-slate-100">
               <div
                 v-for="(item, idx) in pricingBreakdownItems"
                 :key="idx"
-                class="bg-slate-50 p-2 rounded border border-slate-200"
-                :class="{
-                  'border-amber-300 bg-amber-50/50': Number(item.rate) === 0,
-                }"
+                class="flex items-center justify-between gap-4 py-2"
               >
-                <div class="font-medium text-slate-700 flex justify-between items-center">
-                  <span>{{ formatServiceType(item.serviceType) }}</span>
+                <div class="min-w-0">
+                  <span class="font-medium text-slate-800">
+                    {{ formatServiceType(item.serviceType) }}
+                  </span>
                   <span
                     v-if="Number(item.rate) === 0"
-                    class="text-[10px] text-amber-700 font-semibold bg-amber-100 px-1 py-0.5 rounded"
+                    class="ml-2 text-[11px] text-amber-700 font-medium"
                   >
                     Tarifa $0.00
                   </span>
-                </div>
-                <div class="text-[11px] text-slate-500">
-                  {{ item.quantity }} unidad(es) @ ${{ Number(item.rate).toFixed(2) }}
-                  =
-                  <span class="font-semibold text-slate-800"
-                    >${{ Number(item.subtotal).toFixed(2) }}</span
-                  >
-                </div>
-              </div>
-              <div
-                v-if="Number(pricingTravelExpenses) > 0"
-                class="bg-slate-50 p-2 rounded border border-slate-200"
-              >
-                <div class="font-medium text-slate-700">Viático / Salida</div>
-                <div class="text-[11px] text-slate-500">
-                  Costo de salida =
-                  <span class="font-semibold text-slate-800">
-                    ${{ Number(pricingTravelExpenses).toFixed(2) }}
+                  <span class="block sm:inline sm:ml-2 text-[11px] text-slate-500">
+                    {{ item.quantity === 1 ? '1 unidad' : `${item.quantity} unidades` }} ×
+                    <span class="font-mono">{{ formatMxn(item.rate) }}</span>
                   </span>
                 </div>
+                <span class="font-mono font-semibold text-slate-800 shrink-0">
+                  {{ formatMxn(item.subtotal) }}
+                </span>
+              </div>
+
+              <div
+                v-if="Number(pricingTravelExpenses) > 0"
+                class="flex items-center justify-between gap-4 py-2"
+              >
+                <div>
+                  <span class="font-medium text-slate-800">Viático / Salida</span>
+                  <span class="block sm:inline sm:ml-2 text-[11px] text-slate-500">
+                    Costo de salida
+                  </span>
+                </div>
+                <span class="font-mono font-semibold text-slate-800 shrink-0">
+                  {{ formatMxn(pricingTravelExpenses) }}
+                </span>
               </div>
             </div>
+
             <div
               v-if="order.pricingOverrides?.reason"
               class="mt-2 text-[11px] text-slate-500 italic"
@@ -836,7 +849,7 @@ const statusColor = orderStatusTagType;
       >
         <div class="space-y-4">
           <p class="text-sm text-slate-600">
-            Devuelve la orden al estado REQUIRES_CORRECTION para que el técnico atienda
+            Devuelve la orden al estado «Requiere corrección» para que el técnico atienda
             observaciones.
           </p>
           <div>

@@ -19,6 +19,61 @@ export function formatOrderStatus(status?: string | null): string {
   }
 }
 
+export function formatMxn(value: string | number | null | undefined): string {
+  const parsed = Number(value ?? 0);
+  const amount = Number.isFinite(parsed) ? parsed : 0;
+  return `$${amount.toLocaleString('es-MX', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+export function formatDateTimeMx(
+  value: string | Date | null | undefined,
+  timeZone?: string,
+): string {
+  if (!value) return '—';
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleString('es-MX', {
+    ...(timeZone ? { timeZone } : {}),
+    dateStyle: 'short',
+    timeStyle: 'short',
+  });
+}
+
+export function formatDateMx(value: string | Date | null | undefined, timeZone?: string): string {
+  if (!value) return '—';
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleDateString('es-MX', {
+    ...(timeZone ? { timeZone } : {}),
+    dateStyle: 'short',
+  });
+}
+
+export function orderStatusIndicatorStyle(status?: string | null): {
+  dot: string;
+  text: string;
+} {
+  switch (status) {
+    case 'DRAFT':
+      return { dot: 'bg-slate-400', text: 'text-slate-600 font-medium' };
+    case 'ASSIGNED':
+      return { dot: 'bg-blue-500', text: 'text-blue-700 font-medium' };
+    case 'IN_PROGRESS':
+    case 'REQUIRES_CORRECTION':
+      return { dot: 'bg-amber-500', text: 'text-amber-700 font-medium' };
+    case 'COMPLETED':
+      return { dot: 'bg-emerald-500', text: 'text-emerald-700 font-medium' };
+    case 'FAILED_APPOINTMENT':
+    case 'CANCELLED':
+      return { dot: 'bg-red-500', text: 'text-red-700 font-medium' };
+    default:
+      return { dot: 'bg-slate-400', text: 'text-slate-600 font-medium' };
+  }
+}
+
 export function orderStatusTagType(
   status?: string | null,
 ): 'default' | 'info' | 'warning' | 'success' | 'error' {
@@ -164,7 +219,7 @@ export function formatTechnicianInvoiceBadge(status?: string | null): string {
     case 'STALE':
       return 'Revalidar factura';
     case 'VALIDATED':
-      return 'Factura lista para enviar';
+      return 'Lista para enviar';
     case 'FAILED':
       return 'Error al enviar factura';
     case 'SENT':
@@ -172,7 +227,7 @@ export function formatTechnicianInvoiceBadge(status?: string | null): string {
     case 'AWAITING_PAYMENT':
       return 'Esperando comprobante';
     case 'PAID':
-      return 'Pagada y finalizada';
+      return 'Pagada';
     case 'CONSOLIDATED_PENDING':
       return 'Cuenta por pagar';
     case 'CONSOLIDATED_SENT':
@@ -199,7 +254,7 @@ export function technicianInvoiceIndicatorStyle(status?: string | null): {
     case 'CONSOLIDATED_FAILED':
       return { dot: 'bg-red-500', text: 'text-red-700 font-medium' };
     case 'VALIDATED':
-      return { dot: 'bg-sky-500', text: 'text-sky-700 font-medium' };
+      return { dot: 'bg-blue-500', text: 'text-blue-700 font-medium' };
     case 'CONSOLIDATED_PENDING':
       return { dot: 'bg-slate-400', text: 'text-slate-600' };
     case 'SENT':

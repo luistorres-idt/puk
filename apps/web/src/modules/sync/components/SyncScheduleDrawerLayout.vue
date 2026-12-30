@@ -4,14 +4,13 @@ import {
   NButton,
   NCard,
   NDatePicker,
-  NDivider,
   NDrawer,
   NDrawerContent,
   NInput,
   NInputNumber,
+  NPopconfirm,
   NSelect,
   NSpin,
-  NTag,
   NTimePicker,
 } from 'naive-ui';
 import type { UpdateTechnicalReportSyncSchedule } from '@puk/contracts';
@@ -34,10 +33,10 @@ const props = defineProps<{
   isPending: boolean;
   isSaving: boolean;
   isDispatching: boolean;
+  saveSchedule: (payload: ScheduleFormState) => Promise<unknown>;
 }>();
 
 const emit = defineEmits<{
-  save: [payload: ScheduleFormState];
   dispatch: [];
 }>();
 
@@ -63,13 +62,7 @@ const enabledFromTimestamp = computed<number | null>({
   },
 });
 
-const limitSummaryLabel = computed(() => {
-  const limit = props.form.nonInvoicingPayoutLimit;
-  if (limit === null || limit === undefined) return 'solo en corte';
-  return `$${Number(limit).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN`;
-});
-
-const hasRecipients = computed(() =>
+const hasReportRecipients = computed(() =>
   Boolean(props.form.adminRecipientEmail?.trim() || props.form.consolidatedRecipientEmail?.trim()),
 );
 
@@ -77,7 +70,15 @@ const activeRecipientsCount = computed(() => {
   let count = 0;
   if (props.form.adminRecipientEmail?.trim()) count += 1;
   if (props.form.consolidatedRecipientEmail?.trim()) count += 1;
+  if (props.form.discrepancyRecipientEmail?.trim()) count += 1;
   return count;
+});
+
+const recipientsStatusLabel = computed(() => {
+  if (activeRecipientsCount.value === 0) return 'Sin destinatarios';
+  return activeRecipientsCount.value === 1
+    ? '1 destinatario activo'
+    : `${activeRecipientsCount.value} destinatarios activos`;
 });
 
 function openDrawer(): void {
@@ -85,61 +86,79 @@ function openDrawer(): void {
   drawerOpen.value = true;
 }
 
-function handleSave(): void {
-  emit('save', { ...draft });
-  drawerOpen.value = false;
+async function handleSave(): Promise<void> {
+  try {
+    await props.saveSchedule({ ...draft });
+    drawerOpen.value = false;
+  } catch {
+    // Error toast is handled by the parent mutation; keep the drawer open so edits are not lost.
+  }
 }
 </script>
 
 <template>
   <div>
-    <n-card data-tour="sync-schedule" size="small" class="shadow-sm">
+    <n-card data-tour="sync-schedule" size="small">
       <div v-if="isPending" class="grid min-h-14 place-items-center">
         <n-spin size="small" />
       </div>
       <div v-else class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
         <div class="space-y-1">
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2.5">
             <span class="text-sm font-semibold text-slate-800">
               Próximo envío: {{ nextSyncLabel }}
             </span>
-            <n-tag size="small" :type="hasRecipients ? 'success' : 'warning'" :bordered="false">
-              {{
-                hasRecipients
-                  ? `${activeRecipientsCount} destinatario(s) activo(s)`
-                  : 'Sin destinatarios de correo'
-              }}
-            </n-tag>
+            <span
+              class="inline-flex items-center gap-1.5 text-xs font-medium"
+              :class="activeRecipientsCount > 0 ? 'text-emerald-700' : 'text-amber-700'"
+            >
+              <span
+                class="h-1.5 w-1.5 rounded-full shrink-0"
+                :class="activeRecipientsCount > 0 ? 'bg-emerald-500' : 'bg-amber-500'"
+                aria-hidden="true"
+              />
+              {{ recipientsStatusLabel }}
+            </span>
           </div>
           <p class="text-xs text-slate-500">
-            Corte semanal: final del {{ cutoffLabel }} · Zona: {{ form.timeZone }} · Límite sin
-            factura: {{ limitSummaryLabel }}
+            Corte semanal: final del {{ cutoffLabel }} · {{ form.timeZone }}
           </p>
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-          <n-button secondary @click="openDrawer">Configurar horario y correos</n-button>
-          <n-button
-            type="info"
-            secondary
-            :disabled="!hasRecipients"
-            :loading="isDispatching"
-            @click="emit('dispatch')"
-          >
-            Enviar reportes ahora
+          <n-button size="small" secondary @click="openDrawer">
+            Configurar horario y correos
           </n-button>
+          <n-popconfirm
+            positive-text="Confirmar y enviar"
+            negative-text="Cancelar"
+            @positive-click="emit('dispatch')"
+          >
+            <template #trigger>
+              <n-button
+                size="small"
+                :type="hasReportRecipients ? 'primary' : 'default'"
+                :secondary="!hasReportRecipients"
+                :disabled="!hasReportRecipients"
+                :loading="isDispatching"
+              >
+                Enviar reportes ahora
+              </n-button>
+            </template>
+            <span class="block max-w-xs text-xs">
+              Se enviarán ahora los reportes Excel semanales de las órdenes completadas en la
+              ventana de corte a los destinatarios configurados.
+            </span>
+          </n-popconfirm>
         </div>
       </div>
     </n-card>
 
     <n-drawer v-model:show="drawerOpen" :width="440" placement="right">
-      <n-drawer-content title="Configuración de envío semanal" closable>
+      <n-drawer-content title="Configuración de envíos y pagos" closable>
         <div class="space-y-5">
           <div>
-            <h3 class="text-sm font-semibold text-slate-800">Programación de corte</h3>
-            <p class="mb-3 text-xs text-slate-500">
-              Define cuándo cierra la semana y cuándo se sincronizan los reportes.
-            </p>
+            <h3 class="mb-3 text-sm font-semibold text-slate-800">Programación de corte</h3>
             <div class="grid gap-3 sm:grid-cols-2">
               <div>
                 <label class="mb-1 block text-xs font-medium text-slate-500">Día de corte</label>
@@ -171,40 +190,28 @@ function handleSave(): void {
             </div>
           </div>
 
-          <n-divider />
-
-          <div>
-            <h3 class="text-sm font-semibold text-slate-800">Destinatarios de reportes Excel</h3>
-            <p class="mb-3 text-xs text-slate-500">
-              Deja vacío un campo si no deseas enviar ese formato automáticamente.
-            </p>
-            <div class="space-y-4">
+          <div class="border-t border-slate-200 pt-5">
+            <h3 class="mb-3 text-sm font-semibold text-slate-800">Correos y recordatorios</h3>
+            <div class="space-y-3">
               <div>
                 <label class="mb-1 block text-xs font-medium text-slate-500">
-                  Individual por técnico
+                  Individual por técnico (Excel, facturas y cuenta consolidada)
                 </label>
                 <n-input
                   v-model:value="draft.adminRecipientEmail"
                   placeholder="admin@empresa.com"
                   clearable
                 />
-                <p class="mt-1 text-xs text-slate-400">
-                  Recibe un archivo Excel separado por cada técnico. También recibe facturas PDF y
-                  cuentas consolidadas de técnicos sin factura.
-                </p>
               </div>
               <div>
                 <label class="mb-1 block text-xs font-medium text-slate-500">
-                  Consolidado semanal
+                  Consolidado semanal (Excel)
                 </label>
                 <n-input
                   v-model:value="draft.consolidatedRecipientEmail"
                   placeholder="reportes@empresa.com"
                   clearable
                 />
-                <p class="mt-1 text-xs text-slate-400">
-                  Recibe un único archivo Excel con todos los técnicos.
-                </p>
               </div>
               <div>
                 <label class="mb-1 block text-xs font-medium text-slate-500">
@@ -215,10 +222,6 @@ function handleSave(): void {
                   placeholder="alertas@empresa.com"
                   clearable
                 />
-                <p class="mt-1 text-xs text-slate-400">
-                  Recibe aviso automático cuando se envía una factura cuyo monto difiere del total
-                  esperado de la orden.
-                </p>
               </div>
               <div>
                 <label class="mb-1 block text-xs font-medium text-slate-500">
@@ -232,32 +235,23 @@ function handleSave(): void {
                   input-readonly
                   @update:formatted-value="(value) => value && (draft.invoiceReminderTime = value)"
                 />
-                <p class="mt-1 text-xs text-slate-400">
-                  Hora a la que se reenvía diariamente la factura enviada hasta que se cargue su
-                  comprobante de pago.
-                </p>
               </div>
             </div>
           </div>
 
-          <n-divider />
-
-          <div>
-            <h3 class="text-sm font-semibold text-slate-800">
+          <div class="border-t border-slate-200 pt-5">
+            <h3 class="mb-3 text-sm font-semibold text-slate-800">
               Cuenta consolidada (técnicos sin factura)
             </h3>
-            <p class="mb-3 text-xs text-slate-500">
-              Los técnicos marcados como No, Esquema o sin valor acumulan órdenes en una sola
-              cuenta global sin IVA.
-            </p>
-            <div class="space-y-4">
+            <div class="grid gap-3 sm:grid-cols-2">
               <div>
                 <label class="mb-1 block text-xs font-medium text-slate-500">
-                  Límite para envío automático (MXN)
+                  Límite automático (MXN)
                 </label>
                 <n-input-number
                   v-model:value="draft.nonInvoicingPayoutLimit"
                   class="w-full"
+                  :show-button="false"
                   :min="1"
                   :precision="2"
                   placeholder="5000.00"
@@ -265,14 +259,10 @@ function handleSave(): void {
                 >
                   <template #prefix>$</template>
                 </n-input-number>
-                <p class="mt-1 text-xs text-slate-400">
-                  Cuando el saldo pendiente alcance o supere este monto se envía el correo y se
-                  reinicia la cuenta. Déjalo vacío para enviar solo el día de corte.
-                </p>
               </div>
               <div>
                 <label class="mb-1 block text-xs font-medium text-slate-500">
-                  Contabilizar órdenes desde
+                  Contabilizar desde
                 </label>
                 <n-date-picker
                   v-model:value="enabledFromTimestamp"
@@ -281,10 +271,6 @@ function handleSave(): void {
                   clearable
                   placeholder="Desde el inicio"
                 />
-                <p class="mt-1 text-xs text-slate-400">
-                  Solo acumula órdenes finalizadas a partir de esta fecha para evitar incluir
-                  históricos ya pagados.
-                </p>
               </div>
             </div>
           </div>

@@ -248,9 +248,6 @@ function handleSubmit(): void {
 
         <n-tab-pane name="rates" tab="Tarifas">
           <div class="space-y-3 pt-2">
-            <p class="text-xs text-slate-500">
-              Todos los montos son opcionales. Déjalos vacíos si no aplican para este técnico.
-            </p>
             <div class="grid gap-3 sm:grid-cols-2">
               <div v-for="field in rateFields" :key="field.key">
                 <label class="mb-1 block text-xs font-medium text-slate-500">
@@ -259,6 +256,7 @@ function handleSubmit(): void {
                 <n-input-number
                   v-model:value="form[field.key]"
                   class="w-full"
+                  :show-button="false"
                   :min="0"
                   :precision="2"
                   placeholder="0.00"
@@ -284,11 +282,23 @@ function handleSubmit(): void {
             <div>
               <label class="mb-1 block text-xs font-medium text-slate-500">Factura</label>
               <n-input v-model:value="form.invoice" placeholder="Sí / No / Esquema" clearable />
-              <p class="mt-1 text-xs text-slate-400">
+              <p
+                class="mt-1.5 inline-flex items-center gap-1.5 text-xs"
+                :class="
+                  issuesInvoiceClassification
+                    ? 'text-blue-700 font-medium'
+                    : 'text-slate-600'
+                "
+              >
+                <span
+                  class="h-1.5 w-1.5 rounded-full shrink-0"
+                  :class="issuesInvoiceClassification ? 'bg-blue-500' : 'bg-slate-400'"
+                  aria-hidden="true"
+                />
                 {{
                   issuesInvoiceClassification
-                    ? 'Clasificación: requiere factura PDF individual (+16% IVA).'
-                    : 'Clasificación: entra en cuenta consolidada (sin factura PDF).'
+                    ? 'Requiere factura PDF (+16% IVA)'
+                    : 'Entra en cuenta consolidada (sin factura)'
                 }}
               </p>
             </div>

@@ -13,9 +13,13 @@ export const themeOverrides: GlobalThemeOverrides = {
 export const darkThemeOverrides: GlobalThemeOverrides = {
   common: {
     ...themeOverrides.common,
-    primaryColor: '#60a5fa',
+    primaryColor: '#7bb8fc',
     primaryColorHover: '#93c5fd',
-    primaryColorPressed: '#3b82f6',
+    primaryColorPressed: '#60a5fa',
+    inputColor: '#131d2f',
+    inputColorDisabled: 'rgba(15, 23, 42, 0.45)',
+    placeholderColor: '#94a3b8',
+    placeholderColorDisabled: '#64748b',
     bodyColor: '#0f172a',
     cardColor: '#1e293b',
     modalColor: '#1e293b',

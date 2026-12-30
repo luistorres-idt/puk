@@ -1,19 +1,18 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, watch } from 'vue';
 import {
-  NAlert,
   NButton,
   NFormItem,
   NInput,
   NInputNumber,
   NModal,
   NSpin,
-  NTag,
   useMessage,
 } from 'naive-ui';
 import type { TechnicianInvoiceContext, ValidateTechnicianInvoice } from '@puk/contracts';
 import { releasePrivateFileUrl } from '@/modules/service-execution';
 import { extractApiErrorMessage } from '@/shared/http/client.js';
+import { formatDateTimeMx, formatMxn } from '../formatters.js';
 import { fetchTechnicianInvoiceFileUrl } from '../technician-invoice.api.js';
 
 const props = defineProps<{
@@ -60,6 +59,11 @@ const hasSatQrData = computed(
     Boolean(invoice.value?.satRecipientRfc) &&
     invoice.value?.satTotal !== null,
 );
+const isSatCollapsed = computed(
+  () =>
+    invoice.value?.satVerificationStatus === 'NO_QR_DATA' &&
+    (invoice.value?.satWarnings.length ?? 0) === 0,
+);
 
 const satStatusMeta = computed(() => {
   switch (invoice.value?.satVerificationStatus) {
@@ -73,8 +77,28 @@ const satStatusMeta = computed(() => {
       return { dot: 'bg-slate-400', text: 'text-slate-600', label: 'SAT no disponible' };
     case 'NO_QR_DATA':
     default:
-      return { dot: 'bg-slate-400', text: 'text-slate-600', label: 'Sin QR del SAT' };
+      return { dot: 'bg-slate-400', text: 'text-slate-500', label: 'Sin QR del SAT' };
   }
+});
+
+const extractionNote = computed<{ text: string; tone: 'muted' | 'warning' } | null>(() => {
+  if (isReadOnly.value || !invoice.value) return null;
+  if (invoice.value.extractionStatus === 'EXTRACTED') {
+    return {
+      text: 'Montos pre-llenados desde el PDF. Verifícalos contra el documento antes de validar.',
+      tone: 'muted',
+    };
+  }
+  if (invoice.value.extractionStatus === 'PARTIAL') {
+    return {
+      text: 'Lectura parcial del PDF: completa y verifica los importes faltantes.',
+      tone: 'warning',
+    };
+  }
+  return {
+    text: 'PDF sin texto seleccionable. Captura los importes manualmente viendo el documento.',
+    tone: 'warning',
+  };
 });
 
 async function handleVerifySat(): Promise<void> {
@@ -139,6 +163,11 @@ async function loadPdf(): Promise<void> {
   }
 }
 
+function openPdfInTab(): void {
+  if (!pdfUrl.value) return;
+  window.open(pdfUrl.value, '_blank', 'noopener,noreferrer');
+}
+
 function downloadPdf(): void {
   if (!pdfUrl.value) return;
   const anchor = document.createElement('a');
@@ -147,10 +176,15 @@ function downloadPdf(): void {
   anchor.click();
 }
 
-function fieldDiff(confirmed: number | null, expectedRaw: string | undefined): string | null {
+function fieldDiff(confirmed: number | null, expectedRaw: string | undefined): number | null {
   if (confirmed === null || !expectedRaw) return null;
-  const diff = Math.round((confirmed - Number(expectedRaw)) * 100) / 100;
-  return diff.toFixed(2);
+  return Math.round((confirmed - Number(expectedRaw)) * 100) / 100;
+}
+
+function formatDiff(diff: number | null): string {
+  if (diff === null) return '—';
+  if (diff === 0) return formatMxn(0);
+  return `${diff > 0 ? '+' : '-'}${formatMxn(Math.abs(diff))}`;
 }
 
 const subtotalDiff = computed(() => fieldDiff(form.subtotal, expected.value?.subtotal));
@@ -158,9 +192,9 @@ const ivaDiff = computed(() => fieldDiff(form.iva, expected.value?.ivaAmount));
 const totalDiff = computed(() => fieldDiff(form.total, expected.value?.totalWithIva));
 const allMatchPreview = computed(
   () =>
-    subtotalDiff.value === '0.00' &&
-    ivaDiff.value === '0.00' &&
-    totalDiff.value === '0.00' &&
+    subtotalDiff.value === 0 &&
+    ivaDiff.value === 0 &&
+    totalDiff.value === 0 &&
     form.subtotal !== null &&
     form.iva !== null &&
     form.total !== null &&
@@ -174,6 +208,30 @@ const canSubmitValidation = computed(
     form.iva !== null &&
     form.total !== null,
 );
+
+const ledgerRows = computed(() => [
+  {
+    key: 'subtotal' as const,
+    label: 'Subtotal',
+    expected: expected.value?.subtotal,
+    diff: subtotalDiff.value,
+    bold: false,
+  },
+  {
+    key: 'iva' as const,
+    label: 'IVA (16%)',
+    expected: expected.value?.ivaAmount,
+    diff: ivaDiff.value,
+    bold: false,
+  },
+  {
+    key: 'total' as const,
+    label: 'Total con IVA',
+    expected: expected.value?.totalWithIva,
+    diff: totalDiff.value,
+    bold: true,
+  },
+]);
 
 async function handleValidate(): Promise<void> {
   if (form.subtotal === null || form.iva === null || form.total === null) return;
@@ -217,124 +275,138 @@ onUnmounted(() => {
   <n-modal
     :show="show"
     preset="card"
-    :title="`Revisión de factura de técnico · Orden ${context.orderFolio}`"
-    class="max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-6xl overflow-y-auto"
+    :title="`Factura de técnico · Orden ${context.orderFolio}`"
+    class="w-[calc(100vw-2rem)] max-w-6xl"
+    :segmented="{ content: true, footer: true }"
+    :content-style="{ maxHeight: 'calc(100vh - 11rem)', overflowY: 'auto' }"
     @update:show="(val) => emit('update:show', val)"
   >
-    <div v-if="invoice" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div v-if="invoice" class="grid grid-cols-1 lg:grid-cols-2 gap-5">
       <!-- Left: PDF preview -->
       <div class="space-y-2">
         <div class="flex items-center justify-between gap-2">
           <span class="text-xs font-medium text-slate-600 truncate">{{ invoice.fileName }}</span>
-          <n-button size="tiny" secondary :disabled="!pdfUrl" @click="downloadPdf">
-            Descargar PDF
-          </n-button>
+          <div class="flex items-center gap-1 shrink-0">
+            <n-button size="tiny" quaternary :disabled="!pdfUrl" @click="openPdfInTab">
+              Abrir en pestaña
+            </n-button>
+            <n-button size="tiny" quaternary :disabled="!pdfUrl" @click="downloadPdf">
+              Descargar PDF
+            </n-button>
+          </div>
         </div>
         <n-spin :show="loadingPdf">
-          <n-alert v-if="pdfError" type="error" class="mb-2">{{ pdfError }}</n-alert>
+          <p v-if="pdfError" class="mb-2 border-l-2 border-red-500 pl-2.5 text-xs text-red-700">
+            {{ pdfError }}
+          </p>
           <iframe
             v-if="pdfUrl"
             :src="pdfUrl"
             title="Vista previa de factura PDF"
-            class="h-[62vh] w-full rounded border border-slate-200 bg-slate-50"
+            class="h-[60vh] w-full rounded border border-slate-200 bg-slate-50"
           />
           <div
             v-else-if="!loadingPdf && !pdfError"
-            class="grid h-[62vh] place-items-center rounded border border-dashed border-slate-300 text-xs text-slate-500"
+            class="grid h-[60vh] place-items-center rounded border border-dashed border-slate-300 text-xs text-slate-500"
           >
             Sin vista previa disponible.
           </div>
         </n-spin>
       </div>
 
-      <!-- Right: Extracted data + strict comparison -->
-      <div class="space-y-3">
-        <n-alert v-if="invoice.emailStatus === 'SENT'" type="success" title="Factura enviada">
-          Enviada a {{ invoice.sentToEmail }}
-          <span v-if="invoice.sentAt">
-            el {{ new Date(invoice.sentAt).toLocaleString() }}
-          </span>
-          . El registro y los precios de la orden están bloqueados en solo lectura.
-        </n-alert>
+      <!-- Right: Unified ledger + metadata -->
+      <div class="space-y-4">
+        <p v-if="invoice.emailStatus === 'SENT'" class="text-xs text-slate-500">
+          Enviada a <strong class="text-slate-700">{{ invoice.sentToEmail }}</strong>
+          <template v-if="invoice.sentAt"> · {{ formatDateTimeMx(invoice.sentAt) }}</template>
+          · Solo lectura
+        </p>
 
-        <n-alert
+        <p
           v-else-if="context.isPricingStale"
-          type="warning"
-          title="Precio de la orden modificado"
+          class="border-l-2 border-amber-500 pl-2.5 text-xs text-amber-700"
         >
           El importe de la orden cambió después de la última validación. Verifica y valida
           nuevamente antes de enviar.
-        </n-alert>
+        </p>
 
-        <n-alert
-          v-if="invoice.extractionStatus === 'EXTRACTED'"
-          type="info"
-          title="Lectura automática completada"
+        <p
+          v-if="extractionNote"
+          class="text-xs"
+          :class="
+            extractionNote.tone === 'warning'
+              ? 'border-l-2 border-amber-500 pl-2.5 text-amber-700'
+              : 'text-slate-500'
+          "
         >
-          Los importes se pre-llenaron desde el texto del PDF. Verifícalos visualmente contra el
-          documento antes de validar.
-        </n-alert>
-        <n-alert
-          v-else-if="invoice.extractionStatus === 'PARTIAL'"
-          type="warning"
-          title="Lectura automática parcial"
-        >
-          Solo se detectaron algunos datos en el PDF. Completa y verifica los campos faltantes.
-        </n-alert>
-        <n-alert v-else type="warning" title="PDF sin texto seleccionable">
-          El documento parece escaneado o no contiene texto legible. Captura los importes
-          manualmente viendo el PDF al lado.
-        </n-alert>
+          {{ extractionNote.text }}
+        </p>
 
-        <div
-          v-if="expected"
-          class="rounded border border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5"
-        >
-          <div class="flex items-center justify-between">
-            <strong class="text-slate-700">Comparativo exacto contra la orden (MXN)</strong>
-            <n-tag size="tiny" :type="allMatchPreview ? 'success' : 'warning'">
-              {{ allMatchPreview ? 'Coincide exacto' : 'Pendiente / Con diferencia' }}
-            </n-tag>
-          </div>
-          <div class="grid grid-cols-3 gap-2 pt-1 text-[11px] font-medium text-slate-500">
-            <span>Concepto</span>
-            <span class="text-right">Esperado</span>
-            <span class="text-right">Diferencia</span>
-          </div>
-          <div class="grid grid-cols-3 gap-2 text-slate-700">
-            <span>Subtotal orden</span>
-            <span class="text-right font-mono">${{ expected.subtotal }}</span>
+        <!-- Unified 4-column comparison ledger -->
+        <div v-if="expected" class="space-y-2">
+          <div class="flex items-center justify-between gap-2 text-xs">
+            <span class="font-semibold text-slate-800">Comparativo contra la orden (MXN)</span>
             <span
-              class="text-right font-mono"
-              :class="subtotalDiff === '0.00' ? 'text-green-700' : 'text-amber-700'"
+              class="inline-flex items-center gap-1.5 font-medium"
+              :class="allMatchPreview ? 'text-emerald-700' : 'text-amber-700'"
             >
-              {{ subtotalDiff !== null ? `$${subtotalDiff}` : '—' }}
+              <span
+                class="h-1.5 w-1.5 rounded-full shrink-0"
+                :class="allMatchPreview ? 'bg-emerald-500' : 'bg-amber-500'"
+                aria-hidden="true"
+              />
+              {{ allMatchPreview ? 'Coincide exacto' : 'Con diferencia' }}
             </span>
           </div>
-          <div class="grid grid-cols-3 gap-2 text-slate-700">
-            <span>IVA (16%)</span>
-            <span class="text-right font-mono">${{ expected.ivaAmount }}</span>
-            <span
-              class="text-right font-mono"
-              :class="ivaDiff === '0.00' ? 'text-green-700' : 'text-amber-700'"
+
+          <div class="border-y border-slate-200 divide-y divide-slate-100 text-xs">
+            <div
+              class="grid grid-cols-[1fr_5.5rem_7.5rem_5.5rem] items-center gap-2 py-2 text-[11px] font-medium text-slate-500"
             >
-              {{ ivaDiff !== null ? `$${ivaDiff}` : '—' }}
-            </span>
-          </div>
-          <div class="grid grid-cols-3 gap-2 font-semibold text-slate-800 border-t border-slate-200 pt-1">
-            <span>Total con IVA</span>
-            <span class="text-right font-mono">${{ expected.totalWithIva }}</span>
-            <span
-              class="text-right font-mono"
-              :class="totalDiff === '0.00' ? 'text-green-700' : 'text-amber-700'"
+              <span>Concepto</span>
+              <span class="text-right">Esperado</span>
+              <span class="text-right">En factura</span>
+              <span class="text-right">Dif.</span>
+            </div>
+
+            <div
+              v-for="row in ledgerRows"
+              :key="row.key"
+              class="grid grid-cols-[1fr_5.5rem_7.5rem_5.5rem] items-center gap-2 py-2"
+              :class="row.bold ? 'font-semibold text-slate-900' : 'text-slate-700'"
             >
-              {{ totalDiff !== null ? `$${totalDiff}` : '—' }}
-            </span>
+              <span>{{ row.label }}</span>
+              <span class="text-right font-mono tabular-nums">{{ formatMxn(row.expected) }}</span>
+              <n-input-number
+                v-model:value="form[row.key]"
+                size="small"
+                class="w-full font-mono"
+                :show-button="false"
+                :disabled="isReadOnly"
+                :min="0"
+                :precision="2"
+                placeholder="0.00"
+              >
+                <template #prefix>$</template>
+              </n-input-number>
+              <span
+                class="text-right font-mono tabular-nums"
+                :class="
+                  row.diff === null
+                    ? 'text-slate-400'
+                    : row.diff === 0
+                      ? 'text-emerald-700'
+                      : 'text-red-700'
+                "
+              >
+                {{ formatDiff(row.diff) }}
+              </span>
+            </div>
           </div>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <n-form-item label="Folio de factura (opcional)" class="sm:col-span-2" :show-feedback="false">
+          <n-form-item label="Folio (opcional)" :show-feedback="false">
             <n-input
               v-model:value="form.invoiceFolio"
               :disabled="isReadOnly"
@@ -343,182 +415,146 @@ onUnmounted(() => {
             />
           </n-form-item>
 
-          <n-form-item label="Subtotal en factura (MXN)" :show-feedback="false">
-            <n-input-number
-              v-model:value="form.subtotal"
-              class="w-full"
-              :disabled="isReadOnly"
-              :min="0"
-              :precision="2"
-              placeholder="0.00"
-            >
-              <template #prefix>$</template>
-            </n-input-number>
-          </n-form-item>
-
-          <n-form-item label="IVA 16% en factura (MXN)" :show-feedback="false">
-            <n-input-number
-              v-model:value="form.iva"
-              class="w-full"
-              :disabled="isReadOnly"
-              :min="0"
-              :precision="2"
-              placeholder="0.00"
-            >
-              <template #prefix>$</template>
-            </n-input-number>
-          </n-form-item>
-
-          <n-form-item label="Total en factura (MXN)" class="sm:col-span-2" :show-feedback="false">
-            <n-input-number
-              v-model:value="form.total"
-              class="w-full"
-              :disabled="isReadOnly"
-              :min="0"
-              :precision="2"
-              placeholder="0.00"
-            >
-              <template #prefix>$</template>
-            </n-input-number>
-          </n-form-item>
-
-          <n-form-item label="Notas (opcional)" class="sm:col-span-2" :show-feedback="false">
+          <n-form-item label="Notas (opcional)" :show-feedback="false">
             <n-input
               v-model:value="form.notes"
               type="textarea"
-              :rows="2"
+              :autosize="{ minRows: 1, maxRows: 3 }"
               :disabled="isReadOnly"
               maxlength="1000"
-              placeholder="Observaciones de la revisión"
+              placeholder="Observaciones de revisión"
             />
           </n-form-item>
         </div>
 
-        <div
-          v-if="invoice"
-          class="rounded border border-slate-200 bg-white p-3 text-xs space-y-2"
+        <p
+          v-if="invoice.validationStatus === 'MISMATCH' && invoice.validationNotes"
+          class="border-l-2 border-amber-500 pl-2.5 text-xs text-amber-700"
         >
+          {{ invoice.validationNotes }} — Puedes enviarla; se notificará al correo de discrepancias
+          configurado.
+        </p>
+
+        <!-- SAT Verification (collapsed to 1 line when NO_QR_DATA without warnings) -->
+        <div class="border-t border-slate-200 pt-3 text-xs space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
-              <strong class="text-slate-700">Verificación SAT (informativa)</strong>
-              <span class="inline-flex items-center gap-1.5 font-medium" :class="satStatusMeta.text">
-                <span class="h-1.5 w-1.5 rounded-full shrink-0" :class="satStatusMeta.dot" />
-                {{ satStatusMeta.label }}
+              <span class="font-semibold text-slate-700">Verificación SAT</span>
+              <span class="inline-flex items-center gap-1.5" :class="satStatusMeta.text">
+                <span
+                  v-if="!isSatCollapsed"
+                  class="h-1.5 w-1.5 rounded-full shrink-0"
+                  :class="satStatusMeta.dot"
+                  aria-hidden="true"
+                />
+                {{ isSatCollapsed ? 'Sin QR' : satStatusMeta.label }}
               </span>
             </div>
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="flex items-center gap-2">
               <n-button
                 v-if="hasSatQrData"
                 size="tiny"
-                secondary
+                quaternary
                 :loading="verifyingSat"
                 @click="handleVerifySat"
               >
-                Reverificar en SAT
+                Reverificar
               </n-button>
               <a
                 href="https://verificacfdi.facturaelectronica.sat.gob.mx"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="text-[11px] text-slate-500 hover:text-indigo-700 underline underline-offset-2"
+                class="text-[11px] text-slate-500 hover:text-blue-700 underline underline-offset-2"
               >
                 Portal SAT ↗
               </a>
             </div>
           </div>
 
-          <div
-            v-if="invoice.satUuid || invoice.satIssuerRfc || invoice.satRecipientRfc || invoice.satTotal"
-            class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-slate-600"
-          >
-            <div v-if="invoice.satUuid" class="sm:col-span-2 truncate">
-              <span class="text-slate-400">UUID:</span>
-              <span class="ml-1 font-mono text-slate-700">{{ invoice.satUuid }}</span>
-            </div>
-            <div v-if="invoice.satIssuerRfc">
-              <span class="text-slate-400">RFC emisor:</span>
-              <span class="ml-1 font-mono text-slate-700">{{ invoice.satIssuerRfc }}</span>
-            </div>
-            <div v-if="invoice.satRecipientRfc">
-              <span class="text-slate-400">RFC receptor:</span>
-              <span class="ml-1 font-mono text-slate-700">{{ invoice.satRecipientRfc }}</span>
-            </div>
-            <div v-if="invoice.satTotal">
-              <span class="text-slate-400">Total QR:</span>
-              <span class="ml-1 font-mono text-slate-700">${{ invoice.satTotal }} MXN</span>
-            </div>
-            <div v-if="invoice.satCheckedAt">
-              <span class="text-slate-400">Consulta:</span>
-              <span class="ml-1 text-slate-600">
-                {{ new Date(invoice.satCheckedAt).toLocaleString() }}
-              </span>
-            </div>
-          </div>
-
-          <ul v-if="invoice.satWarnings.length > 0" class="space-y-1 border-t border-slate-100 pt-2">
-            <li
-              v-for="warning in invoice.satWarnings"
-              :key="warning.code"
-              class="flex items-start gap-2 text-[11px]"
-              :class="
-                warning.severity === 'error'
-                  ? 'text-red-700'
-                  : warning.severity === 'warning'
-                    ? 'text-amber-700'
-                    : 'text-slate-500'
+          <template v-if="!isSatCollapsed">
+            <div
+              v-if="
+                invoice.satUuid ||
+                invoice.satIssuerRfc ||
+                invoice.satRecipientRfc ||
+                invoice.satTotal
               "
+              class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-slate-600"
             >
-              <span
-                class="mt-1.5 h-1.5 w-1.5 rounded-full shrink-0"
+              <div v-if="invoice.satUuid" class="sm:col-span-2 truncate">
+                <span class="text-slate-400">UUID:</span>
+                <span class="ml-1 font-mono text-slate-700">{{ invoice.satUuid }}</span>
+              </div>
+              <div v-if="invoice.satIssuerRfc">
+                <span class="text-slate-400">RFC emisor:</span>
+                <span class="ml-1 font-mono text-slate-700">{{ invoice.satIssuerRfc }}</span>
+              </div>
+              <div v-if="invoice.satRecipientRfc">
+                <span class="text-slate-400">RFC receptor:</span>
+                <span class="ml-1 font-mono text-slate-700">{{ invoice.satRecipientRfc }}</span>
+              </div>
+              <div v-if="invoice.satTotal">
+                <span class="text-slate-400">Total QR:</span>
+                <span class="ml-1 font-mono text-slate-700"
+                  >{{ formatMxn(invoice.satTotal) }} MXN</span
+                >
+              </div>
+              <div v-if="invoice.satCheckedAt">
+                <span class="text-slate-400">Consulta:</span>
+                <span class="ml-1 text-slate-600">
+                  {{ formatDateTimeMx(invoice.satCheckedAt) }}
+                </span>
+              </div>
+            </div>
+
+            <ul v-if="invoice.satWarnings.length > 0" class="space-y-1 pt-1">
+              <li
+                v-for="warning in invoice.satWarnings"
+                :key="warning.code"
+                class="flex items-start gap-2 text-[11px]"
                 :class="
                   warning.severity === 'error'
-                    ? 'bg-red-500'
+                    ? 'text-red-700'
                     : warning.severity === 'warning'
-                      ? 'bg-amber-500'
-                      : 'bg-slate-400'
+                      ? 'text-amber-700'
+                      : 'text-slate-500'
                 "
-              />
-              <span>{{ warning.message }}</span>
-            </li>
-          </ul>
-          <p class="text-[11px] text-slate-400">
-            Solo informativo: estas alertas no bloquean validar ni enviar la factura.
-          </p>
-        </div>
-
-        <n-alert
-          v-if="invoice.validationStatus === 'MISMATCH' && invoice.validationNotes"
-          type="warning"
-          title="Última validación con diferencias"
-        >
-          <p>{{ invoice.validationNotes }}</p>
-          <p class="mt-1 text-xs">
-            Puedes enviar esta factura aun con diferencias; al enviarla se notificará al correo de
-            discrepancias configurado.
-          </p>
-        </n-alert>
-
-        <n-alert
-          v-else-if="invoice.validationStatus === 'VALIDATED' && !context.isPricingStale"
-          type="success"
-          title="Montos validados"
-        >
-          La factura coincide exactamente a 2 decimales con el importe de la orden más 16% de IVA.
-        </n-alert>
-
-        <div class="flex justify-end gap-2 pt-2">
-          <n-button @click="emit('update:show', false)">Cerrar</n-button>
-          <n-button
-            v-if="!isReadOnly"
-            type="primary"
-            :loading="validating"
-            :disabled="!canSubmitValidation"
-            @click="handleValidate"
-          >
-            Validar montos
-          </n-button>
+              >
+                <span
+                  class="mt-1.5 h-1.5 w-1.5 rounded-full shrink-0"
+                  :class="
+                    warning.severity === 'error'
+                      ? 'bg-red-500'
+                      : warning.severity === 'warning'
+                        ? 'bg-amber-500'
+                        : 'bg-slate-400'
+                  "
+                  aria-hidden="true"
+                />
+                <span>{{ warning.message }}</span>
+              </li>
+            </ul>
+            <p class="text-[11px] text-slate-400">
+              Solo informativo: no bloquea validar ni enviar la factura.
+            </p>
+          </template>
         </div>
       </div>
     </div>
+
+    <template #footer>
+      <div class="flex w-full justify-end gap-2">
+        <n-button @click="emit('update:show', false)">Cerrar</n-button>
+        <n-button
+          v-if="!isReadOnly"
+          type="primary"
+          :loading="validating"
+          :disabled="!canSubmitValidation"
+          @click="handleValidate"
+        >
+          Validar montos
+        </n-button>
+      </div>
+    </template>
   </n-modal>
 </template>
