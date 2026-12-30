@@ -2,6 +2,7 @@ import type { OrderPricingOverrides } from '@puk/contracts';
 import { domainTransaction } from '../../database/transaction.js';
 import type { PrismaClient } from '../../generated/prisma/client.js';
 import { OrderStatus, Prisma } from '../../generated/prisma/client.js';
+import { logger } from '../../observability/logger.js';
 import { AppError } from '../../shared/errors.js';
 import { calculatePersistableOrderPricing, createPricingBreakdownSnapshot } from './pricing.js';
 import { formatTechnicalReportRow } from '../reports/index.js';
@@ -9,6 +10,9 @@ import { formatTechnicalReportRow } from '../reports/index.js';
 export interface OrderPricingServiceOptions {
   technicalReportScheduling?: {
     getNextScheduledAt(reference?: Date): Promise<Date>;
+  };
+  nonInvoicingPayoutTrigger?: {
+    evaluateThresholdDispatch(): Promise<unknown>;
   };
 }
 
@@ -27,6 +31,12 @@ export class OrderPricingService {
       where: { id: orderId },
       include: {
         technician: true,
+        technicianInvoice: {
+          select: { id: true, emailStatus: true },
+        },
+        nonInvoicingPayoutItem: {
+          select: { id: true, batch: { select: { batchCode: true, emailStatus: true } } },
+        },
         units: {
           include: { equipment: true },
         },
@@ -35,6 +45,22 @@ export class OrderPricingService {
 
     if (!order) {
       throw new AppError(404, 'ORDER_NOT_FOUND', 'Orden no encontrada');
+    }
+
+    if (order.technicianInvoice?.emailStatus === 'SENT') {
+      throw new AppError(
+        409,
+        'ORDER_PRICING_LOCKED_BY_SENT_INVOICE',
+        'No se pueden modificar los precios porque la factura del técnico ya fue enviada.',
+      );
+    }
+
+    if (order.nonInvoicingPayoutItem) {
+      throw new AppError(
+        409,
+        'ORDER_PRICING_LOCKED_BY_PAYOUT_BATCH',
+        'No se pueden modificar los precios ni reabrir la orden porque ya fue incluida en una cuenta consolidada.',
+      );
     }
 
     if (order.status === OrderStatus.CANCELLED) {
@@ -100,7 +126,7 @@ export class OrderPricingService {
     const technicalReportScheduledFor =
       await this.options.technicalReportScheduling?.getNextScheduledAt(now);
 
-    return domainTransaction(this.prisma, async (tx, effects) => {
+    const updatedOrder = await domainTransaction(this.prisma, async (tx, effects) => {
       const updated = await tx.order.update({
         where: { id: orderId },
         data: {
@@ -110,6 +136,9 @@ export class OrderPricingService {
           pricingDepartureCost: pricing.departureCost,
           pricingTravelExpenses: pricing.travelExpenses,
           pricingTotal: pricing.total,
+          pricingIvaRate: pricing.ivaRate,
+          pricingIvaAmount: pricing.ivaAmount,
+          pricingTotalWithIva: pricing.totalWithIva,
           pricingCurrency: pricing.currency,
           pricingSnapshotAt: pricing.snapshotAt,
           pricingVersion: pricing.pricingVersion,
@@ -159,5 +188,16 @@ export class OrderPricingService {
 
       return updated;
     });
+
+    if (order.technician.issuesInvoice === false) {
+      await this.options.nonInvoicingPayoutTrigger?.evaluateThresholdDispatch().catch((error) => {
+        logger.error(
+          'Falló la evaluación del límite de cuenta consolidada tras ajustar precios',
+          { error, orderId },
+        );
+      });
+    }
+
+    return updatedOrder;
   }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { OrderStatus, type PrismaClient } from '../../generated/prisma/client.js';
-import { OrdersQueryService } from './orders-query.service.js';
+import { OrderStatus, Prisma, type PrismaClient } from '../../generated/prisma/client.js';
+import { OrdersQueryService, resolveTechnicianInvoiceBadge } from './orders-query.service.js';
 
 function createService() {
   const prisma = {
@@ -67,19 +67,395 @@ describe('OrdersQueryService', () => {
       orderBy: { scheduledAt: 'desc' },
       skip: 0,
       take: 25,
-      select: {
-        id: true,
-        folio: true,
-        status: true,
-        serviceType: true,
-        clientNameSnapshot: true,
-        scheduledAt: true,
-        failedAppointmentResolution: true,
-        technician: { select: { id: true, name: true } },
-        rescheduledOrder: { select: { id: true, folio: true, status: true } },
-        _count: { select: { units: true } },
-      },
+      select:
+        actor.id === 'admin'
+          ? {
+              id: true,
+              folio: true,
+              status: true,
+              serviceType: true,
+              clientNameSnapshot: true,
+              scheduledAt: true,
+              failedAppointmentResolution: true,
+              technician: { select: { id: true, name: true, issuesInvoice: true } },
+              rescheduledOrder: { select: { id: true, folio: true, status: true } },
+              _count: { select: { units: true } },
+              completedAt: true,
+              pricingTotal: true,
+              pricingVersion: true,
+              technicianInvoice: {
+                select: {
+                  validationStatus: true,
+                  emailStatus: true,
+                  paymentStatus: true,
+                  expectedPricingVersion: true,
+                },
+              },
+              nonInvoicingPayoutItem: {
+                select: {
+                  batch: {
+                    select: {
+                      emailStatus: true,
+                    },
+                  },
+                },
+              },
+            }
+          : {
+              id: true,
+              folio: true,
+              status: true,
+              serviceType: true,
+              clientNameSnapshot: true,
+              scheduledAt: true,
+              failedAppointmentResolution: true,
+              technician: { select: { id: true, name: true } },
+              rescheduledOrder: { select: { id: true, folio: true, status: true } },
+              _count: { select: { units: true } },
+            },
     });
+  });
+
+  it('computes technician invoice badges only for eligible orders and exposes them only to ADMIN', async () => {
+    expect(
+      resolveTechnicianInvoiceBadge({
+        status: OrderStatus.COMPLETED,
+        pricingTotal: new Prisma.Decimal('1500.00'),
+        pricingVersion: 1,
+        technicianInvoice: {
+          validationStatus: 'VALIDATED',
+          emailStatus: 'SENT',
+          paymentStatus: 'PENDING_PAYMENT',
+          expectedPricingVersion: 1,
+        },
+      }),
+    ).toBe('AWAITING_PAYMENT');
+    expect(
+      resolveTechnicianInvoiceBadge({
+        status: OrderStatus.COMPLETED,
+        pricingTotal: new Prisma.Decimal('1500.00'),
+        pricingVersion: 1,
+        technicianInvoice: {
+          validationStatus: 'VALIDATED',
+          emailStatus: 'SENT',
+          paymentStatus: 'PAID',
+          expectedPricingVersion: 1,
+        },
+      }),
+    ).toBe('PAID');
+    expect(
+      resolveTechnicianInvoiceBadge({
+        status: OrderStatus.COMPLETED,
+        pricingTotal: new Prisma.Decimal('1500.00'),
+        pricingVersion: 1,
+        technicianInvoice: null,
+        technician: { issuesInvoice: false },
+        completedAt: new Date('2026-12-20T00:00:00.000Z'),
+      }),
+    ).toBe('CONSOLIDATED_PENDING');
+    expect(
+      resolveTechnicianInvoiceBadge(
+        {
+          status: OrderStatus.COMPLETED,
+          pricingTotal: new Prisma.Decimal('1500.00'),
+          pricingVersion: 1,
+          technicianInvoice: null,
+          technician: { issuesInvoice: false },
+          completedAt: new Date('2026-11-01T00:00:00.000Z'),
+        },
+        new Date('2026-12-01T00:00:00.000Z'),
+      ),
+    ).toBeNull();
+    expect(
+      resolveTechnicianInvoiceBadge({
+        status: OrderStatus.COMPLETED,
+        pricingTotal: new Prisma.Decimal('1500.00'),
+        pricingVersion: 1,
+        technicianInvoice: null,
+        technician: { issuesInvoice: false },
+        nonInvoicingPayoutItem: { batch: { emailStatus: 'SENT' } },
+      }),
+    ).toBe('CONSOLIDATED_SENT');
+    expect(
+      resolveTechnicianInvoiceBadge({
+        status: OrderStatus.DRAFT,
+        pricingTotal: new Prisma.Decimal('1000.00'),
+        pricingVersion: 1,
+        technicianInvoice: null,
+      }),
+    ).toBeNull();
+    expect(
+      resolveTechnicianInvoiceBadge({
+        status: OrderStatus.FAILED_APPOINTMENT,
+        pricingTotal: new Prisma.Decimal('0.00'),
+        pricingVersion: 1,
+        technicianInvoice: null,
+      }),
+    ).toBeNull();
+    expect(
+      resolveTechnicianInvoiceBadge({
+        status: OrderStatus.COMPLETED,
+        pricingTotal: new Prisma.Decimal('1000.00'),
+        pricingVersion: 1,
+        technicianInvoice: null,
+      }),
+    ).toBe('MISSING');
+    expect(
+      resolveTechnicianInvoiceBadge({
+        status: OrderStatus.FAILED_APPOINTMENT,
+        pricingTotal: new Prisma.Decimal('250.00'),
+        pricingVersion: 1,
+        technicianInvoice: {
+          validationStatus: 'PENDING_REVIEW',
+          emailStatus: 'NOT_SENT',
+          paymentStatus: 'PENDING_PAYMENT',
+          expectedPricingVersion: null,
+        },
+      }),
+    ).toBe('PENDING_REVIEW');
+    expect(
+      resolveTechnicianInvoiceBadge({
+        status: OrderStatus.COMPLETED,
+        pricingTotal: new Prisma.Decimal('1000.00'),
+        pricingVersion: 1,
+        technicianInvoice: {
+          validationStatus: 'MISMATCH',
+          emailStatus: 'NOT_SENT',
+          paymentStatus: 'PENDING_PAYMENT',
+          expectedPricingVersion: 1,
+        },
+      }),
+    ).toBe('MISMATCH');
+    expect(
+      resolveTechnicianInvoiceBadge({
+        status: OrderStatus.COMPLETED,
+        pricingTotal: new Prisma.Decimal('1000.00'),
+        pricingVersion: 2,
+        technicianInvoice: {
+          validationStatus: 'VALIDATED',
+          emailStatus: 'NOT_SENT',
+          paymentStatus: 'PENDING_PAYMENT',
+          expectedPricingVersion: 1,
+        },
+      }),
+    ).toBe('STALE');
+    expect(
+      resolveTechnicianInvoiceBadge({
+        status: OrderStatus.COMPLETED,
+        pricingTotal: new Prisma.Decimal('1000.00'),
+        pricingVersion: 1,
+        technicianInvoice: {
+          validationStatus: 'VALIDATED',
+          emailStatus: 'NOT_SENT',
+          paymentStatus: 'PENDING_PAYMENT',
+          expectedPricingVersion: 1,
+        },
+      }),
+    ).toBe('VALIDATED');
+    expect(
+      resolveTechnicianInvoiceBadge({
+        status: OrderStatus.COMPLETED,
+        pricingTotal: new Prisma.Decimal('1000.00'),
+        pricingVersion: 1,
+        technicianInvoice: {
+          validationStatus: 'VALIDATED',
+          emailStatus: 'FAILED',
+          paymentStatus: 'PENDING_PAYMENT',
+          expectedPricingVersion: 1,
+        },
+      }),
+    ).toBe('FAILED');
+    expect(
+      resolveTechnicianInvoiceBadge({
+        status: OrderStatus.COMPLETED,
+        pricingTotal: new Prisma.Decimal('1000.00'),
+        pricingVersion: 1,
+        technicianInvoice: {
+          validationStatus: 'VALIDATED',
+          emailStatus: 'SENT',
+          paymentStatus: 'PENDING_PAYMENT',
+          expectedPricingVersion: 1,
+        },
+      }),
+    ).toBe('AWAITING_PAYMENT');
+
+    const { prisma, service } = createService();
+    prisma.order.count.mockResolvedValue(1);
+    prisma.order.findMany.mockResolvedValueOnce([
+      {
+        id: 'order-1',
+        folio: 'OS-100',
+        status: OrderStatus.COMPLETED,
+        serviceType: 'INSTALLATION',
+        clientNameSnapshot: 'Cliente Demo',
+        scheduledAt: new Date('2026-12-23T12:00:00.000Z'),
+        failedAppointmentResolution: null,
+        technician: { id: 'tech-1', name: 'Juan' },
+        rescheduledOrder: null,
+        _count: { units: 1 },
+        pricingTotal: new Prisma.Decimal('1000.00'),
+        pricingVersion: 1,
+        technicianInvoice: null,
+      },
+    ]);
+
+    const adminResult = await service.listOrders({ id: 'admin', role: 'ADMIN' }, {});
+    expect(adminResult.data[0]).toMatchObject({ technicianInvoiceBadge: 'MISSING' });
+    expect(adminResult.data[0]).not.toHaveProperty('pricingTotal');
+    expect(adminResult.data[0]).not.toHaveProperty('pricingVersion');
+    expect(adminResult.data[0]).not.toHaveProperty('technicianInvoice');
+
+    prisma.sharedTechnicianAccess.findUnique.mockResolvedValue(null);
+    prisma.user.findUnique.mockResolvedValue({ technicianId: 'tech-1' });
+    prisma.order.findMany.mockResolvedValueOnce([
+      {
+        id: 'order-1',
+        folio: 'OS-100',
+        status: OrderStatus.COMPLETED,
+        serviceType: 'INSTALLATION',
+        clientNameSnapshot: 'Cliente Demo',
+        scheduledAt: new Date('2026-12-23T12:00:00.000Z'),
+        failedAppointmentResolution: null,
+        technician: { id: 'tech-1', name: 'Juan' },
+        rescheduledOrder: null,
+        _count: { units: 1 },
+      },
+    ]);
+
+    const techResult = await service.listOrders({ id: 'tech-user', role: 'TECHNICIAN' }, {});
+    expect(techResult.data[0]).not.toHaveProperty('technicianInvoiceBadge');
+  });
+
+  it('applies technicianInvoiceFilter only for ADMIN and ignores it for TECHNICIAN', async () => {
+    const { prisma, service } = createService();
+
+    await service.listOrders({ id: 'admin', role: 'ADMIN' }, { technicianInvoiceFilter: 'MISSING' });
+    expect(prisma.order.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: [
+            {
+              status: { in: [OrderStatus.COMPLETED, OrderStatus.FAILED_APPOINTMENT] },
+              pricingTotal: { gt: 0 },
+              technicianInvoice: { is: null },
+              nonInvoicingPayoutItem: { is: null },
+              technician: { is: { issuesInvoice: true } },
+            },
+          ],
+        },
+      }),
+    );
+
+    await service.listOrders(
+      { id: 'admin', role: 'ADMIN' },
+      { technicianInvoiceFilter: 'CONSOLIDATED_PENDING' },
+    );
+    expect(prisma.order.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: [
+            {
+              status: { in: [OrderStatus.COMPLETED, OrderStatus.FAILED_APPOINTMENT] },
+              pricingTotal: { gt: 0 },
+              technicianInvoice: { is: null },
+              technician: { is: { issuesInvoice: false } },
+              OR: [
+                { nonInvoicingPayoutItem: { is: null } },
+                { nonInvoicingPayoutItem: { is: { batch: { emailStatus: { not: 'SENT' } } } } },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+
+    await service.listOrders(
+      { id: 'admin', role: 'ADMIN' },
+      { technicianInvoiceFilter: 'AWAITING_PAYMENT' },
+    );
+    expect(prisma.order.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: [
+            {
+              technicianInvoice: { is: { emailStatus: 'SENT', paymentStatus: 'PENDING_PAYMENT' } },
+            },
+          ],
+        },
+      }),
+    );
+
+    await service.listOrders({ id: 'admin', role: 'ADMIN' }, { technicianInvoiceFilter: 'PAID' });
+    expect(prisma.order.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: [
+            {
+              technicianInvoice: { is: { emailStatus: 'SENT', paymentStatus: 'PAID' } },
+            },
+          ],
+        },
+      }),
+    );
+
+    await service.listOrders(
+      { id: 'admin', role: 'ADMIN' },
+      { technicianInvoiceFilter: 'CONSOLIDATED_SENT' },
+    );
+    expect(prisma.order.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: [
+            {
+              nonInvoicingPayoutItem: { is: { batch: { emailStatus: 'SENT' } } },
+            },
+          ],
+        },
+      }),
+    );
+
+    await service.listOrders(
+      { id: 'admin', role: 'ADMIN' },
+      { technicianInvoiceFilter: 'IN_PROGRESS' },
+    );
+    expect(prisma.order.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: [
+            {
+              status: { in: [OrderStatus.COMPLETED, OrderStatus.FAILED_APPOINTMENT] },
+              pricingTotal: { gt: 0 },
+              technicianInvoice: { is: { emailStatus: { not: 'SENT' } } },
+            },
+          ],
+        },
+      }),
+    );
+
+    await service.listOrders({ id: 'admin', role: 'ADMIN' }, { technicianInvoiceFilter: 'SENT' });
+    expect(prisma.order.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: [
+            {
+              technicianInvoice: { is: { emailStatus: 'SENT' } },
+            },
+          ],
+        },
+      }),
+    );
+
+    prisma.sharedTechnicianAccess.findUnique.mockResolvedValue(null);
+    prisma.user.findUnique.mockResolvedValue({ technicianId: 'tech-1' });
+    await service.listOrders(
+      { id: 'tech-user', role: 'TECHNICIAN' },
+      { technicianInvoiceFilter: 'MISSING' },
+    );
+    expect(prisma.order.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: { technicianId: 'tech-1' },
+      }),
+    );
   });
 
   it('restricts administrative detail before loading an order', async () => {

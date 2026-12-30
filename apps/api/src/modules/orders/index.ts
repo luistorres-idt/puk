@@ -18,10 +18,13 @@ export {
 } from './order-state-machine.js';
 export {
   calculateOrderPricing,
+  calculateOrderTaxBreakdown,
   calculatePersistableOrderPricing,
   createPricingBreakdownSnapshot,
+  ORDER_IVA_RATE,
   resolveServiceRate,
   type CalculatedOrderPricing,
   type CalculateOrderPricingInput,
+  type OrderTaxBreakdown,
   type TechnicianPricingSource,
 } from './pricing.js';

@@ -24,6 +24,7 @@ import OrderAuditTab from '../components/OrderAuditTab.vue';
 import OrderEvidenceTab from '../components/OrderEvidenceTab.vue';
 import OrderPricingModal from '../components/OrderPricingModal.vue';
 import OrderReportCard from '../components/OrderReportCard.vue';
+import TechnicianInvoiceCard from '../components/TechnicianInvoiceCard.vue';
 import OrderSyncTab from '../components/OrderSyncTab.vue';
 import { useOrderMedia } from '../composables/useOrderMedia.js';
 import { formatOrderStatus, formatServiceType, orderStatusTagType } from '../formatters.js';
@@ -70,7 +71,12 @@ const canAssignOrder = computed(
     hasAssignedEquipment.value &&
     (order.value?.status === 'DRAFT' || order.value?.status === 'REQUIRES_CORRECTION'),
 );
-const canRequestCorrection = computed(() => isAdmin.value && order.value?.status === 'COMPLETED');
+const isInvoiceLocked = computed(() => Boolean(order.value?.technicianInvoiceSent));
+const isPayoutLocked = computed(() => Boolean(order.value?.nonInvoicingPayoutLocked));
+const isPricingLocked = computed(() => isInvoiceLocked.value || isPayoutLocked.value);
+const canRequestCorrection = computed(
+  () => isAdmin.value && order.value?.status === 'COMPLETED' && !isPricingLocked.value,
+);
 const canEnterTechnicalMode = computed(
   () =>
     !!order.value &&
@@ -91,7 +97,11 @@ const canCancelOrder = computed(
     !order.value.failedAppointmentResolution,
 );
 const canManagePricing = computed(
-  () => isAdmin.value && !!order.value && order.value.status !== 'CANCELLED',
+  () =>
+    isAdmin.value &&
+    !!order.value &&
+    order.value.status !== 'CANCELLED' &&
+    !isPricingLocked.value,
 );
 const isOrderFinalized = computed(
   () => order.value?.status === 'COMPLETED' || order.value?.status === 'FAILED_APPOINTMENT',
@@ -483,6 +493,12 @@ const statusColor = orderStatusTagType;
           @refresh="() => reportQuery.refetch()"
         />
 
+        <technician-invoice-card
+          v-if="isAdmin && isOrderFinalized"
+          :order-id="orderId"
+          @sent="() => orderQuery.refetch()"
+        />
+
         <!-- General Order Information -->
         <n-card class="shadow-sm">
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
@@ -553,7 +569,7 @@ const statusColor = orderStatusTagType;
             </div>
 
             <div class="flex justify-between items-center mb-1">
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <strong class="text-slate-700">Desglose de Liquidación Técnica:</strong>
                 <n-button
                   v-if="canManagePricing"
@@ -564,10 +580,34 @@ const statusColor = orderStatusTagType;
                 >
                   {{ isOrderFinalized ? 'Ajustar Precios' : 'Configurar Tarifas' }}
                 </n-button>
+                <n-tag v-else-if="isInvoiceLocked" size="tiny" type="success">
+                  Precios bloqueados: factura enviada
+                </n-tag>
+                <n-tag v-else-if="isPayoutLocked" size="tiny" type="success">
+                  Precios bloqueados: cuenta consolidada
+                  <template v-if="order.nonInvoicingPayoutBatchCode">
+                    ({{ order.nonInvoicingPayoutBatchCode }})
+                  </template>
+                </n-tag>
               </div>
-              <span class="font-bold text-slate-800 text-sm">
-                Total: ${{ Number(order.pricingTotal ?? 0).toFixed(2) }} MXN
-              </span>
+              <div class="text-right">
+                <span class="font-bold text-slate-800 text-sm block">
+                  Total: ${{ Number(order.pricingTotal ?? 0).toFixed(2) }} MXN
+                </span>
+                <span
+                  v-if="order.technician?.issuesInvoice === false"
+                  class="text-[11px] text-slate-500 block"
+                >
+                  Sin IVA · técnico no factura
+                </span>
+                <span
+                  v-else-if="order.pricingIvaAmount && order.pricingTotalWithIva"
+                  class="text-[11px] text-slate-500 block"
+                >
+                  IVA (16%): ${{ Number(order.pricingIvaAmount).toFixed(2) }} &bull; Total con IVA:
+                  <strong>${{ Number(order.pricingTotalWithIva).toFixed(2) }} MXN</strong>
+                </span>
+              </div>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 mt-2">
               <div

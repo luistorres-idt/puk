@@ -306,6 +306,17 @@ const OrderQueryDateSchema = v.pipe(
   ),
 );
 
+export const TechnicianInvoiceFilterSchema = v.picklist([
+  'MISSING',
+  'IN_PROGRESS',
+  'SENT',
+  'AWAITING_PAYMENT',
+  'PAID',
+  'CONSOLIDATED_PENDING',
+  'CONSOLIDATED_SENT',
+]);
+export type TechnicianInvoiceFilter = v.InferOutput<typeof TechnicianInvoiceFilterSchema>;
+
 export const OrderListQuerySchema = v.pipe(
   v.object({
     from: v.optional(OrderQueryDateSchema),
@@ -317,6 +328,7 @@ export const OrderListQuerySchema = v.pipe(
     sortOrder: v.optional(v.picklist(['asc', 'desc'])),
     status: v.optional(OrderStatusSchema),
     technicianId: v.optional(v.pipe(v.string(), v.uuid())),
+    technicianInvoiceFilter: v.optional(TechnicianInvoiceFilterSchema),
     to: v.optional(OrderQueryDateSchema),
   }),
   v.check((query) => {

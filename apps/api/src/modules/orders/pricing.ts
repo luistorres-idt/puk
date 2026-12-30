@@ -29,6 +29,23 @@ export interface ServiceBreakdownResult {
   readonly subtotal: Prisma.Decimal;
 }
 
+export const ORDER_IVA_RATE = new Prisma.Decimal('0.1600');
+
+export interface OrderTaxBreakdown {
+  readonly ivaRate: Prisma.Decimal;
+  readonly ivaAmount: Prisma.Decimal;
+  readonly totalWithIva: Prisma.Decimal;
+}
+
+export function calculateOrderTaxBreakdown(
+  subtotal: Prisma.Decimal,
+  ivaRate: Prisma.Decimal = ORDER_IVA_RATE,
+): OrderTaxBreakdown {
+  const ivaAmount = roundToTwoDecimals(subtotal.times(ivaRate));
+  const totalWithIva = roundToTwoDecimals(subtotal.plus(ivaAmount));
+  return { ivaRate, ivaAmount, totalWithIva };
+}
+
 export interface CalculatedOrderPricing {
   readonly technicianId: string;
   readonly technicianNameSnapshot: string;
@@ -40,6 +57,9 @@ export interface CalculatedOrderPricing {
   readonly departureCost: Prisma.Decimal;
   readonly travelExpenses: Prisma.Decimal;
   readonly total: Prisma.Decimal;
+  readonly ivaRate: Prisma.Decimal;
+  readonly ivaAmount: Prisma.Decimal;
+  readonly totalWithIva: Prisma.Decimal;
   readonly currency: 'MXN';
   readonly snapshotAt: Date;
   readonly pricingVersion: number;
@@ -179,6 +199,7 @@ export function calculateOrderPricing(input: CalculateOrderPricingInput): Calcul
         departureCost,
         travelExpenses: new Prisma.Decimal('0.00'),
         total: new Prisma.Decimal('0.00'),
+        ...calculateOrderTaxBreakdown(new Prisma.Decimal('0.00')),
         currency: 'MXN',
         snapshotAt,
         pricingVersion,
@@ -203,6 +224,7 @@ export function calculateOrderPricing(input: CalculateOrderPricingInput): Calcul
       departureCost,
       travelExpenses,
       total,
+      ...calculateOrderTaxBreakdown(total),
       currency: 'MXN',
       snapshotAt,
       pricingVersion,
@@ -270,6 +292,7 @@ export function calculateOrderPricing(input: CalculateOrderPricingInput): Calcul
       departureCost,
       travelExpenses,
       total,
+      ...calculateOrderTaxBreakdown(total),
       currency: 'MXN',
       snapshotAt,
       pricingVersion,
@@ -316,6 +339,7 @@ export function calculateOrderPricing(input: CalculateOrderPricingInput): Calcul
     departureCost,
     travelExpenses,
     total,
+    ...calculateOrderTaxBreakdown(total),
     currency: 'MXN',
     snapshotAt,
     pricingVersion,
@@ -344,6 +368,8 @@ export function calculatePersistableOrderPricing(
     pricing.departureCost,
     pricing.travelExpenses,
     pricing.total,
+    pricing.ivaAmount,
+    pricing.totalWithIva,
   ];
 
   if (

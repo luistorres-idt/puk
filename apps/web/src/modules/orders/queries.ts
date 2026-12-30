@@ -110,6 +110,7 @@ export function useOrderMutations(orderId?: MaybeRef<string>) {
       queryClient.invalidateQueries({ queryKey: ['order', targetId] });
       queryClient.invalidateQueries({ queryKey: ['order-sync', targetId] });
       queryClient.invalidateQueries({ queryKey: ['order-audit', targetId] });
+      queryClient.invalidateQueries({ queryKey: ['order-technician-invoice', targetId] });
     }
   };
 

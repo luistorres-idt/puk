@@ -17,6 +17,7 @@ import type {
   OrderSignatureDetail,
   OrderStatus,
   RescheduleFailedAppointment,
+  TechnicianInvoiceBadgeStatus,
   UpdateOrder,
   UpdateUnit,
 } from '@puk/contracts';
@@ -45,6 +46,7 @@ export interface OrderSummary {
   rescheduledOrder?: { id: string; folio: string; status: OrderStatus } | null;
   technician?: { id: string; name: string } | null;
   _count?: { units: number };
+  technicianInvoiceBadge?: TechnicianInvoiceBadgeStatus | null;
 }
 
 export interface SheetSyncOperation {

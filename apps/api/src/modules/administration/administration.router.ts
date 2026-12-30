@@ -17,6 +17,8 @@ import { TechniciansService } from '../technicians/index.js';
 import { UsersService } from '../users/index.js';
 import type { SyncService, TechnicalReportSyncScheduleService } from '../orders/index.js';
 import type { TechnicianReportEmailService } from '../reports/index.js';
+import type { NonInvoicingPayoutService } from '../non-invoicing-payouts/index.js';
+import { logger } from '../../observability/logger.js';
 
 export interface AdministrationRouterOptions {
   minimumPasswordLength?: number;
@@ -27,6 +29,7 @@ export interface AdministrationRouterOptions {
   syncService?: SyncService;
   technicalReportSyncSchedule?: TechnicalReportSyncScheduleService;
   technicianReportEmailService?: TechnicianReportEmailService;
+  nonInvoicingPayoutService?: NonInvoicingPayoutService;
 }
 
 export function createAdministrationRouter(options: AdministrationRouterOptions): Router {
@@ -106,14 +109,21 @@ export function createAdministrationRouter(options: AdministrationRouterOptions)
       '/sync/schedule',
       authorize('sync:retry'),
       validate({ body: UpdateTechnicalReportSyncScheduleSchema }),
-      async (request, response) =>
-        sendSuccess(
-          response,
-          await options.technicalReportSyncSchedule!.updateConfig(
-            request.auth!.userId,
-            request.body,
-          ),
-        ),
+      async (request, response) => {
+        const updated = await options.technicalReportSyncSchedule!.updateConfig(
+          request.auth!.userId,
+          request.body,
+        );
+        if (options.nonInvoicingPayoutService) {
+          options.nonInvoicingPayoutService.evaluateThresholdDispatch().catch((error) => {
+            logger.error(
+              'Falló la evaluación del límite de cuenta consolidada al actualizar la programación',
+              { error },
+            );
+          });
+        }
+        sendSuccess(response, updated);
+      },
     );
     router.post(
       '/sync/:id/retry',

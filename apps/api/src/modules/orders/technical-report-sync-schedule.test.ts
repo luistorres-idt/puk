@@ -62,6 +62,10 @@ describe('TechnicalReportSyncScheduleService', () => {
 
     await expect(service.getConfig(new Date('2026-09-08T23:00:00.000Z'))).resolves.toEqual({
       ...defaults,
+      discrepancyRecipientEmail: null,
+      invoiceReminderTime: '09:00',
+      nonInvoicingPayoutEnabledFrom: null,
+      nonInvoicingPayoutLimit: null,
       nextSyncAt: new Date('2026-09-10T00:00:00.000Z'),
       updatedAt,
     });
@@ -166,8 +170,21 @@ describe('TechnicalReportSyncScheduleService', () => {
 
     expect(tx.technicalReportSyncSchedule.upsert).toHaveBeenCalledWith({
       where: { id: 'technical-report' },
-      create: { id: 'technical-report', ...input },
-      update: input,
+      create: {
+        id: 'technical-report',
+        ...input,
+        discrepancyRecipientEmail: null,
+        invoiceReminderTime: '09:00',
+        nonInvoicingPayoutEnabledFrom: null,
+        nonInvoicingPayoutLimit: expect.anything(),
+      },
+      update: {
+        ...input,
+        discrepancyRecipientEmail: null,
+        invoiceReminderTime: '09:00',
+        nonInvoicingPayoutEnabledFrom: null,
+        nonInvoicingPayoutLimit: expect.anything(),
+      },
     });
     expect(tx.sheetSyncOperation.findMany).toHaveBeenCalledWith({
       where: {

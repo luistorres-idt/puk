@@ -18,6 +18,7 @@ import {
   assertValidOrderTransition,
   calculatePersistableOrderPricing,
   createPricingBreakdownSnapshot,
+  ORDER_IVA_RATE,
 } from '../orders/index.js';
 import { formatTechnicalReportRow } from '../reports/index.js';
 import { loadAccessibleExecutionOrder } from './execution-order-access.js';
@@ -29,6 +30,9 @@ export interface OrderFinalizationOptions {
   };
   technicalReportScheduling?: {
     getNextScheduledAt(reference?: Date): Promise<Date>;
+  };
+  nonInvoicingPayoutTrigger?: {
+    evaluateThresholdDispatch(): Promise<unknown>;
   };
 }
 
@@ -166,6 +170,9 @@ export class OrderFinalizationService {
           pricingDepartureCost: pricing.departureCost,
           pricingTravelExpenses: pricing.travelExpenses,
           pricingTotal: pricing.total,
+          pricingIvaRate: pricing.ivaRate,
+          pricingIvaAmount: pricing.ivaAmount,
+          pricingTotalWithIva: pricing.totalWithIva,
           pricingCurrency: pricing.currency,
           pricingSnapshotAt: pricing.snapshotAt,
           pricingVersion: pricing.pricingVersion,
@@ -234,6 +241,14 @@ export class OrderFinalizationService {
         orderId,
       });
     });
+    if (fullOrder.technician.issuesInvoice === false) {
+      await this.options.nonInvoicingPayoutTrigger?.evaluateThresholdDispatch().catch((error) => {
+        logger.error('Falló la evaluación del límite de cuenta consolidada al completar la orden', {
+          error,
+          orderId,
+        });
+      });
+    }
     return {
       ...completedOrder,
       warnings: pricing.warnings ?? [],
@@ -290,7 +305,7 @@ export class OrderFinalizationService {
     const completionTime = new Date();
     const technicalReportScheduledFor =
       await this.options.technicalReportScheduling?.getNextScheduledAt(completionTime);
-    return domainTransaction(this.prisma, async (tx, effects) => {
+    const updatedFailedOrder = await domainTransaction(this.prisma, async (tx, effects) => {
       await releaseOrderInventory(tx, orderId, fullOrder.units);
       // Release equipment
       const units = await tx.orderUnit.findMany({
@@ -319,6 +334,9 @@ export class OrderFinalizationService {
           pricingDepartureCost: pricing?.departureCost ?? new Prisma.Decimal('0.00'),
           pricingTravelExpenses: pricing?.travelExpenses ?? new Prisma.Decimal('0.00'),
           pricingTotal: pricing?.total ?? new Prisma.Decimal('0.00'),
+          pricingIvaRate: pricing?.ivaRate ?? ORDER_IVA_RATE,
+          pricingIvaAmount: pricing?.ivaAmount ?? new Prisma.Decimal('0.00'),
+          pricingTotalWithIva: pricing?.totalWithIva ?? new Prisma.Decimal('0.00'),
           pricingCurrency: 'MXN',
           pricingSnapshotAt: pricing?.snapshotAt ?? new Date(),
           pricingVersion: nextVersion,
@@ -369,6 +387,17 @@ export class OrderFinalizationService {
 
       return updated;
     });
+
+    if (fullOrder.technician && fullOrder.technician.issuesInvoice === false) {
+      await this.options.nonInvoicingPayoutTrigger?.evaluateThresholdDispatch().catch((error) => {
+        logger.error('Falló la evaluación del límite de cuenta consolidada en cita fallida', {
+          error,
+          orderId,
+        });
+      });
+    }
+
+    return updatedFailedOrder;
   }
 
   public async requireCorrection(adminUserId: string, orderId: string, input: RequireCorrection) {
@@ -376,6 +405,12 @@ export class OrderFinalizationService {
       where: { id: orderId },
       include: {
         technician: true,
+        technicianInvoice: {
+          select: { id: true, emailStatus: true },
+        },
+        nonInvoicingPayoutItem: {
+          select: { id: true, batch: { select: { batchCode: true, emailStatus: true } } },
+        },
         units: {
           include: { equipment: true },
         },
@@ -383,6 +418,22 @@ export class OrderFinalizationService {
     });
     if (!order) {
       throw new AppError(404, 'ORDER_NOT_FOUND', 'Orden no encontrada');
+    }
+
+    if (order.technicianInvoice?.emailStatus === 'SENT') {
+      throw new AppError(
+        409,
+        'ORDER_PRICING_LOCKED_BY_SENT_INVOICE',
+        'No se puede solicitar corrección porque la factura del técnico ya fue enviada.',
+      );
+    }
+
+    if (order.nonInvoicingPayoutItem) {
+      throw new AppError(
+        409,
+        'ORDER_PRICING_LOCKED_BY_PAYOUT_BATCH',
+        'No se pueden modificar los precios ni reabrir la orden porque ya fue incluida en una cuenta consolidada.',
+      );
     }
 
     if (order.status === OrderStatus.COMPLETED) {
@@ -463,6 +514,9 @@ export class OrderFinalizationService {
                 pricingDepartureCost: pricing.departureCost,
                 pricingTravelExpenses: pricing.travelExpenses,
                 pricingTotal: pricing.total,
+                pricingIvaRate: pricing.ivaRate,
+                pricingIvaAmount: pricing.ivaAmount,
+                pricingTotalWithIva: pricing.totalWithIva,
                 pricingCurrency: pricing.currency,
                 pricingSnapshotAt: pricing.snapshotAt,
                 pricingVersion: pricing.pricingVersion,

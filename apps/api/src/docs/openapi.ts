@@ -3,6 +3,14 @@ import {
   SendReportEmailSchema,
   ReportEmailResultSchema,
   ReportEmailRecipientsSchema,
+  ValidateTechnicianInvoiceSchema,
+  TechnicianInvoiceContextSchema,
+  SendTechnicianInvoiceEmailResultSchema,
+  NonInvoicingPayoutSummarySchema,
+  NonInvoicingPayoutBatchSummarySchema,
+  NonInvoicingPayoutBatchDetailSchema,
+  DispatchNonInvoicingPayoutResultSchema,
+  UpdateTechnicalReportSyncScheduleSchema,
   ClientSchema,
   ClientEmailSchema,
   CreateClientSchema,
@@ -144,6 +152,250 @@ export const openApiDocument = {
           '503': {
             description: 'Dedicated Gmail sender is not configured or PDF storage is unavailable.',
           },
+        },
+      },
+    },
+    '/api/v1/orders/{id}/technician-invoice': {
+      get: {
+        operationId: 'getTechnicianInvoiceContext',
+        summary: 'Read technician PDF invoice context and eligibility for an order (ADMIN only)',
+        parameters: [orderIdParameter],
+        responses: {
+          ...clientResponses,
+          '200': clientResponse(TechnicianInvoiceContextSchema),
+        },
+      },
+      put: {
+        operationId: 'uploadTechnicianInvoice',
+        summary: 'Upload or replace the technician PDF invoice before sending (ADMIN only)',
+        parameters: [orderIdParameter],
+        requestBody: {
+          required: true,
+          content: {
+            'application/pdf': { schema: { type: 'string', format: 'binary' } },
+          },
+        },
+        responses: {
+          ...clientResponses,
+          '200': clientResponse(TechnicianInvoiceContextSchema),
+          '409': {
+            description:
+              'Order is not eligible or the invoice is locked after being sent by email.',
+          },
+          '413': { description: 'PDF exceeds the 15 MiB upload limit.' },
+          '415': { description: 'Uploaded file is not a valid PDF.' },
+          '503': { description: 'Google Drive storage is disabled.' },
+        },
+      },
+    },
+    '/api/v1/orders/{id}/technician-invoice/file': {
+      get: {
+        operationId: 'getTechnicianInvoiceFile',
+        summary: 'Stream the stored technician PDF invoice inline (ADMIN only)',
+        parameters: [orderIdParameter],
+        responses: {
+          ...clientResponses,
+          '200': {
+            description: 'PDF file stream.',
+            content: {
+              'application/pdf': { schema: { type: 'string', format: 'binary' } },
+            },
+          },
+          '503': { description: 'Google Drive storage is disabled.' },
+        },
+      },
+    },
+    '/api/v1/orders/{id}/technician-invoice/validate': {
+      post: {
+        operationId: 'validateTechnicianInvoice',
+        summary:
+          'Confirm invoice amounts against order total + 16% IVA with exact 2-decimal matching (ADMIN only)',
+        parameters: [orderIdParameter],
+        requestBody: clientRequest(ValidateTechnicianInvoiceSchema),
+        responses: {
+          ...clientResponses,
+          '200': clientResponse(TechnicianInvoiceContextSchema),
+          '409': {
+            description:
+              'Order is not eligible or the invoice is locked after being sent by email.',
+          },
+        },
+      },
+    },
+    '/api/v1/orders/{id}/technician-invoice/verify-sat': {
+      post: {
+        operationId: 'verifyTechnicianInvoiceSat',
+        summary:
+          'Re-run informational SAT CFDI verification using stored QR metadata (ADMIN only, non-blocking)',
+        parameters: [orderIdParameter],
+        responses: {
+          ...clientResponses,
+          '200': clientResponse(TechnicianInvoiceContextSchema),
+        },
+      },
+    },
+    '/api/v1/orders/{id}/technician-invoice/send': {
+      post: {
+        operationId: 'sendTechnicianInvoiceEmail',
+        summary:
+          'Send a reviewed technician PDF invoice once to adminRecipientEmail (ADMIN only; alerts discrepancyRecipientEmail when MISMATCH)',
+        parameters: [orderIdParameter],
+        responses: {
+          ...clientResponses,
+          '200': clientResponse(SendTechnicianInvoiceEmailResultSchema),
+          '409': {
+            description:
+              'Invoice already sent, not reviewed, pricing stale, or admin recipient missing.',
+          },
+          '413': { description: 'PDF exceeds the 20 MiB Gmail attachment cap.' },
+          '503': { description: 'Gmail sender or Google Drive storage is unavailable.' },
+        },
+      },
+    },
+    '/api/v1/orders/{id}/technician-invoice/payment-receipt': {
+      put: {
+        operationId: 'uploadTechnicianInvoicePaymentReceipt',
+        summary:
+          'Upload payment receipt (PDF, JPG, PNG, WebP) to close a sent technician invoice and stop daily reminders (ADMIN only)',
+        parameters: [orderIdParameter],
+        requestBody: {
+          required: true,
+          content: {
+            'application/pdf': { schema: { type: 'string', format: 'binary' } },
+            'image/jpeg': { schema: { type: 'string', format: 'binary' } },
+            'image/png': { schema: { type: 'string', format: 'binary' } },
+            'image/webp': { schema: { type: 'string', format: 'binary' } },
+          },
+        },
+        responses: {
+          ...clientResponses,
+          '200': clientResponse(TechnicianInvoiceContextSchema),
+          '409': {
+            description: 'Invoice has not been sent yet or payment receipt is already uploaded.',
+          },
+          '413': { description: 'File exceeds the 15 MiB upload limit.' },
+          '415': { description: 'File must be a valid PDF, JPG, PNG, or WebP.' },
+          '503': { description: 'Google Drive storage is disabled.' },
+        },
+      },
+    },
+    '/api/v1/orders/{id}/technician-invoice/payment-receipt/file': {
+      get: {
+        operationId: 'getTechnicianInvoicePaymentReceiptFile',
+        summary: 'Stream the stored payment receipt file inline (ADMIN only)',
+        parameters: [orderIdParameter],
+        responses: {
+          ...clientResponses,
+          '200': {
+            description: 'Payment receipt file stream.',
+            content: {
+              'application/pdf': { schema: { type: 'string', format: 'binary' } },
+              'image/jpeg': { schema: { type: 'string', format: 'binary' } },
+              'image/png': { schema: { type: 'string', format: 'binary' } },
+              'image/webp': { schema: { type: 'string', format: 'binary' } },
+            },
+          },
+          '503': { description: 'Google Drive storage is disabled.' },
+        },
+      },
+    },
+    '/api/v1/sync/schedule': {
+      put: {
+        operationId: 'updateTechnicalReportSyncSchedule',
+        summary:
+          'Update cutoff schedule, recipient emails, and non-invoicing payout limit (ADMIN only)',
+        requestBody: clientRequest(UpdateTechnicalReportSyncScheduleSchema),
+        responses: {
+          ...clientResponses,
+          '200': { description: 'Updated schedule configuration.' },
+        },
+      },
+    },
+    '/api/v1/non-invoicing-payouts/summary': {
+      get: {
+        operationId: 'getNonInvoicingPayoutSummary',
+        summary:
+          'Read current pending balance and eligible orders for non-invoicing technicians (ADMIN only)',
+        responses: {
+          ...clientResponses,
+          '200': clientResponse(NonInvoicingPayoutSummarySchema),
+        },
+      },
+    },
+    '/api/v1/non-invoicing-payouts/batches': {
+      get: {
+        operationId: 'listNonInvoicingPayoutBatches',
+        summary: 'List recent consolidated payout batches for non-invoicing technicians (ADMIN only)',
+        responses: {
+          ...clientResponses,
+          '200': {
+            description: 'Recent payout batches.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['data'],
+                  properties: {
+                    data: {
+                      type: 'array',
+                      items: toJsonSchema(NonInvoicingPayoutBatchSummarySchema),
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/v1/non-invoicing-payouts/batches/{id}': {
+      get: {
+        operationId: 'getNonInvoicingPayoutBatchDetail',
+        summary: 'Read a consolidated payout batch and its included orders (ADMIN only)',
+        parameters: [orderIdParameter],
+        responses: {
+          ...clientResponses,
+          '200': clientResponse(NonInvoicingPayoutBatchDetailSchema),
+        },
+      },
+    },
+    '/api/v1/non-invoicing-payouts/batches/{id}/excel': {
+      get: {
+        operationId: 'downloadNonInvoicingPayoutBatchExcel',
+        summary: 'Download Excel workbook for a consolidated payout batch (ADMIN only)',
+        parameters: [orderIdParameter],
+        responses: {
+          ...clientResponses,
+          '200': {
+            description: 'Excel workbook stream.',
+            content: {
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {
+                schema: { type: 'string', format: 'binary' },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/v1/non-invoicing-payouts/dispatch': {
+      post: {
+        operationId: 'dispatchNonInvoicingPayoutManual',
+        summary: 'Manually send current pending non-invoicing payout batch to admin (ADMIN only)',
+        responses: {
+          ...clientResponses,
+          '200': clientResponse(DispatchNonInvoicingPayoutResultSchema),
+        },
+      },
+    },
+    '/api/v1/non-invoicing-payouts/batches/{id}/retry': {
+      post: {
+        operationId: 'retryNonInvoicingPayoutBatch',
+        summary: 'Retry email delivery for a failed consolidated payout batch (ADMIN only)',
+        parameters: [orderIdParameter],
+        responses: {
+          ...clientResponses,
+          '200': clientResponse(DispatchNonInvoicingPayoutResultSchema),
+          '409': { description: 'Batch is already sent or not in FAILED state.' },
         },
       },
     },

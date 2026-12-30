@@ -3,10 +3,12 @@ import { computed, reactive, ref, watch } from 'vue';
 import {
   NButton,
   NCard,
+  NDatePicker,
   NDivider,
   NDrawer,
   NDrawerContent,
   NInput,
+  NInputNumber,
   NSelect,
   NSpin,
   NTag,
@@ -17,6 +19,10 @@ import type { UpdateTechnicalReportSyncSchedule } from '@puk/contracts';
 type ScheduleFormState = UpdateTechnicalReportSyncSchedule & {
   adminRecipientEmail: string | null;
   consolidatedRecipientEmail: string | null;
+  discrepancyRecipientEmail: string | null;
+  invoiceReminderTime: string;
+  nonInvoicingPayoutLimit: number | null;
+  nonInvoicingPayoutEnabledFrom: string | null;
 };
 
 const props = defineProps<{
@@ -45,6 +51,23 @@ watch(
   },
   { deep: true, immediate: true },
 );
+
+const enabledFromTimestamp = computed<number | null>({
+  get: () => {
+    if (!draft.nonInvoicingPayoutEnabledFrom) return null;
+    const ms = Date.parse(draft.nonInvoicingPayoutEnabledFrom);
+    return Number.isFinite(ms) ? ms : null;
+  },
+  set: (value) => {
+    draft.nonInvoicingPayoutEnabledFrom = value === null ? null : new Date(value).toISOString();
+  },
+});
+
+const limitSummaryLabel = computed(() => {
+  const limit = props.form.nonInvoicingPayoutLimit;
+  if (limit === null || limit === undefined) return 'solo en corte';
+  return `$${Number(limit).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN`;
+});
 
 const hasRecipients = computed(() =>
   Boolean(props.form.adminRecipientEmail?.trim() || props.form.consolidatedRecipientEmail?.trim()),
@@ -89,7 +112,8 @@ function handleSave(): void {
             </n-tag>
           </div>
           <p class="text-xs text-slate-500">
-            Corte semanal: final del {{ cutoffLabel }} · Zona: {{ form.timeZone }}
+            Corte semanal: final del {{ cutoffLabel }} · Zona: {{ form.timeZone }} · Límite sin
+            factura: {{ limitSummaryLabel }}
           </p>
         </div>
 
@@ -165,7 +189,8 @@ function handleSave(): void {
                   clearable
                 />
                 <p class="mt-1 text-xs text-slate-400">
-                  Recibe un archivo Excel separado por cada técnico.
+                  Recibe un archivo Excel separado por cada técnico. También recibe facturas PDF y
+                  cuentas consolidadas de técnicos sin factura.
                 </p>
               </div>
               <div>
@@ -179,6 +204,86 @@ function handleSave(): void {
                 />
                 <p class="mt-1 text-xs text-slate-400">
                   Recibe un único archivo Excel con todos los técnicos.
+                </p>
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-medium text-slate-500">
+                  Alertas de discrepancias (facturas)
+                </label>
+                <n-input
+                  v-model:value="draft.discrepancyRecipientEmail"
+                  placeholder="alertas@empresa.com"
+                  clearable
+                />
+                <p class="mt-1 text-xs text-slate-400">
+                  Recibe aviso automático cuando se envía una factura cuyo monto difiere del total
+                  esperado de la orden.
+                </p>
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-medium text-slate-500">
+                  Hora de recordatorio diario (comprobante de pago)
+                </label>
+                <n-time-picker
+                  class="w-full"
+                  :formatted-value="draft.invoiceReminderTime"
+                  format="HH:mm"
+                  value-format="HH:mm"
+                  input-readonly
+                  @update:formatted-value="(value) => value && (draft.invoiceReminderTime = value)"
+                />
+                <p class="mt-1 text-xs text-slate-400">
+                  Hora a la que se reenvía diariamente la factura enviada hasta que se cargue su
+                  comprobante de pago.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <n-divider />
+
+          <div>
+            <h3 class="text-sm font-semibold text-slate-800">
+              Cuenta consolidada (técnicos sin factura)
+            </h3>
+            <p class="mb-3 text-xs text-slate-500">
+              Los técnicos marcados como No, Esquema o sin valor acumulan órdenes en una sola
+              cuenta global sin IVA.
+            </p>
+            <div class="space-y-4">
+              <div>
+                <label class="mb-1 block text-xs font-medium text-slate-500">
+                  Límite para envío automático (MXN)
+                </label>
+                <n-input-number
+                  v-model:value="draft.nonInvoicingPayoutLimit"
+                  class="w-full"
+                  :min="1"
+                  :precision="2"
+                  placeholder="5000.00"
+                  clearable
+                >
+                  <template #prefix>$</template>
+                </n-input-number>
+                <p class="mt-1 text-xs text-slate-400">
+                  Cuando el saldo pendiente alcance o supere este monto se envía el correo y se
+                  reinicia la cuenta. Déjalo vacío para enviar solo el día de corte.
+                </p>
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-medium text-slate-500">
+                  Contabilizar órdenes desde
+                </label>
+                <n-date-picker
+                  v-model:value="enabledFromTimestamp"
+                  type="datetime"
+                  class="w-full"
+                  clearable
+                  placeholder="Desde el inicio"
+                />
+                <p class="mt-1 text-xs text-slate-400">
+                  Solo acumula órdenes finalizadas a partir de esta fecha para evitar incluir
+                  históricos ya pagados.
                 </p>
               </div>
             </div>

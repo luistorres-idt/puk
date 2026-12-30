@@ -98,6 +98,8 @@ export const OrderAdministrationTechnicianSchema = v.object({
   replacementRate: v.nullable(v.string()),
   failedAppointmentRate: v.nullable(v.string()),
   fuelSensorRate: v.nullable(v.string()),
+  invoice: v.optional(v.nullable(v.string())),
+  issuesInvoice: v.optional(v.boolean()),
 });
 export type OrderAdministrationTechnician = v.InferOutput<
   typeof OrderAdministrationTechnicianSchema
@@ -156,6 +158,11 @@ export const OrderAdministrationDetailSchema = v.object({
   pricingBaseCost: v.nullable(v.string()),
   pricingTravelExpenses: v.nullable(v.string()),
   pricingTotal: v.nullable(v.string()),
+  pricingIvaAmount: v.optional(v.nullable(v.string())),
+  pricingTotalWithIva: v.optional(v.nullable(v.string())),
+  technicianInvoiceSent: v.optional(v.boolean()),
+  nonInvoicingPayoutLocked: v.optional(v.boolean()),
+  nonInvoicingPayoutBatchCode: v.optional(v.nullable(v.string())),
   pricingBreakdown: v.nullable(PricingBreakdownSchema),
   pricingOverrides: v.nullable(OrderPricingOverridesReadSchema),
 });

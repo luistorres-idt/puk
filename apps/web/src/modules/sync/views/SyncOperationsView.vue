@@ -8,6 +8,7 @@ import type { SyncStatus, UpdateTechnicalReportSyncSchedule } from '@puk/contrac
 import AppLayout from '@/shared/layouts/AppLayout.vue';
 import { extractApiErrorMessage } from '@/shared/http/client.js';
 import SyncScheduleDrawerLayout from '../components/SyncScheduleDrawerLayout.vue';
+import NonInvoicingPayoutPanel from '../components/NonInvoicingPayoutPanel.vue';
 import {
   dispatchTechnicianReports,
   fetchSyncOperations,
@@ -33,11 +34,19 @@ const scheduleForm = reactive<
   UpdateTechnicalReportSyncSchedule & {
     adminRecipientEmail: string | null;
     consolidatedRecipientEmail: string | null;
+    discrepancyRecipientEmail: string | null;
+    invoiceReminderTime: string;
+    nonInvoicingPayoutLimit: number | null;
+    nonInvoicingPayoutEnabledFrom: string | null;
   }
 >({
   adminRecipientEmail: null,
   consolidatedRecipientEmail: null,
   cutoffWeekday: 2,
+  discrepancyRecipientEmail: null,
+  invoiceReminderTime: '09:00',
+  nonInvoicingPayoutEnabledFrom: null,
+  nonInvoicingPayoutLimit: 5000,
   syncTime: '17:00',
   syncWeekday: 3,
   timeZone: 'America/Hermosillo',
@@ -94,6 +103,11 @@ watch(
       adminRecipientEmail: schedule.adminRecipientEmail ?? null,
       consolidatedRecipientEmail: schedule.consolidatedRecipientEmail ?? null,
       cutoffWeekday: schedule.cutoffWeekday,
+      discrepancyRecipientEmail: schedule.discrepancyRecipientEmail ?? null,
+      invoiceReminderTime: schedule.invoiceReminderTime ?? '09:00',
+      nonInvoicingPayoutEnabledFrom: schedule.nonInvoicingPayoutEnabledFrom ?? null,
+      nonInvoicingPayoutLimit:
+        schedule.nonInvoicingPayoutLimit === undefined ? 5000 : schedule.nonInvoicingPayoutLimit,
       syncTime: schedule.syncTime,
       syncWeekday: schedule.syncWeekday,
       timeZone: schedule.timeZone,
@@ -117,6 +131,8 @@ const saveSchedule = useMutation({
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['sync-schedule'] }),
       queryClient.invalidateQueries({ queryKey: ['sync-operations'] }),
+      queryClient.invalidateQueries({ queryKey: ['non-invoicing-payout-summary'] }),
+      queryClient.invalidateQueries({ queryKey: ['non-invoicing-payout-batches'] }),
     ]);
     message.success('Horario de sincronización actualizado.');
   },
@@ -242,6 +258,8 @@ function formatDate(value: string | null | undefined): string {
         @save="(payload) => saveSchedule.mutate(payload)"
         @dispatch="dispatchReports.mutate()"
       />
+
+      <non-invoicing-payout-panel :time-zone="schedule?.timeZone" />
 
       <div data-tour="sync-summary" class="grid grid-cols-2 gap-3 md:grid-cols-4">
         <n-card v-for="card in summaryCards" :key="card.label" size="small"

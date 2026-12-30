@@ -10,7 +10,11 @@ import {
   NTabPane,
   NTabs,
 } from 'naive-ui';
-import type { CreateTechnician, UpdateTechnician } from '@puk/contracts';
+import {
+  doesTechnicianIssueInvoice,
+  type CreateTechnician,
+  type UpdateTechnician,
+} from '@puk/contracts';
 
 import type { Technician } from '../api.js';
 
@@ -114,6 +118,7 @@ watch(
 
 const isEditing = computed(() => props.technician !== null);
 const canSubmit = computed(() => form.name.trim().length > 0);
+const issuesInvoiceClassification = computed(() => doesTechnicianIssueInvoice(form.invoice));
 
 const rateFields: ReadonlyArray<{
   key: keyof Pick<
@@ -279,6 +284,13 @@ function handleSubmit(): void {
             <div>
               <label class="mb-1 block text-xs font-medium text-slate-500">Factura</label>
               <n-input v-model:value="form.invoice" placeholder="Sí / No / Esquema" clearable />
+              <p class="mt-1 text-xs text-slate-400">
+                {{
+                  issuesInvoiceClassification
+                    ? 'Clasificación: requiere factura PDF individual (+16% IVA).'
+                    : 'Clasificación: entra en cuenta consolidada (sin factura PDF).'
+                }}
+              </p>
             </div>
             <div>
               <label class="mb-1 block text-xs font-medium text-slate-500">Datos fiscales</label>

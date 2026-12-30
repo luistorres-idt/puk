@@ -16,6 +16,27 @@ describe('OpenAPI Contract Tests', () => {
     expect(openApiDocument.paths['/api/v1/orders/{id}/report/recipients']).toBeDefined();
   });
 
+  it('documents ADMIN-only technician PDF invoice upload, validation, preview, and single send', () => {
+    const paths = openApiDocument.paths;
+    expect(paths['/api/v1/orders/{id}/technician-invoice'].get.operationId).toBe(
+      'getTechnicianInvoiceContext',
+    );
+    expect(paths['/api/v1/orders/{id}/technician-invoice'].put.responses['415']).toBeDefined();
+    expect(paths['/api/v1/orders/{id}/technician-invoice/file'].get.operationId).toBe(
+      'getTechnicianInvoiceFile',
+    );
+    expect(
+      paths['/api/v1/orders/{id}/technician-invoice/validate'].post.requestBody.content[
+        'application/json'
+      ].schema.required,
+    ).toEqual(expect.arrayContaining(['subtotal', 'iva', 'total']));
+    expect(paths['/api/v1/orders/{id}/technician-invoice/verify-sat'].post.operationId).toBe(
+      'verifyTechnicianInvoiceSat',
+    );
+    expect(paths['/api/v1/orders/{id}/technician-invoice/send'].post.responses['409']).toBeDefined();
+    expect(paths['/api/v1/orders/{id}/technician-invoice/send'].post.responses['503']).toBeDefined();
+  });
+
   it('documents ADMIN-only client management with immutable Sheets identity', () => {
     const paths = openApiDocument.paths;
     expect(paths['/api/v1/clients'].post.responses['503']).toBeDefined();
