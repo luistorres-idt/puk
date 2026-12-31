@@ -6,8 +6,12 @@ import type {
   TechnicianInvoiceExpectedPricing,
   TechnicianInvoiceSatWarning,
   TechnicianInvoiceSummary,
+  TechnicianPortalInvoiceOrder,
+  TechnicianPortalInvoicesResponse,
+  TechnicianPortalInvoiceStatus,
   ValidateTechnicianInvoice,
 } from '@puk/contracts';
+import { assertIndividualTechnician, assertOrderAccess } from '../../auth/order-access-policy.js';
 import { Prisma, type PrismaClient } from '../../generated/prisma/client.js';
 import type { ReportMailPort } from '../../integrations/gmail/gmail.client.js';
 import type {
@@ -38,6 +42,8 @@ import { logger } from '../../observability/logger.js';
 
 const DAILY_REMINDER_LOCK_KEY = 748291046;
 const REMINDER_RETRY_BACKOFF_MS = 60 * 60 * 1000;
+const AUTO_VALIDATION_NOTE =
+  'Validación y envío automático (PDF y SAT verificados sin alertas).';
 
 function getZonedDateTimeKey(date: Date, timeZone: string): { dateKey: string; timeKey: string } {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -133,6 +139,7 @@ const invoiceSelect = {
 const orderWithInvoiceSelect = {
   id: true,
   folio: true,
+  serviceType: true,
   status: true,
   completedAt: true,
   scheduledAt: true,
@@ -512,6 +519,101 @@ function buildMismatchSummary(comparison: TechnicianInvoiceComparison): string {
     details.push('Subtotal + IVA no coincide con el Total capturado');
   }
   return `Diferencias detectadas: ${details.join(', ')}.`;
+}
+
+type PortalAutoSendEvaluation =
+  | {
+      eligible: true;
+      expected: TechnicianInvoiceExpectedPricing;
+      confirmed: { subtotal: Prisma.Decimal; iva: Prisma.Decimal; total: Prisma.Decimal };
+      invoiceFolio: string | null;
+    }
+  | {
+      eligible: false;
+      reasons: string[];
+    };
+
+function evaluatePortalAutoSend(input: {
+  order: OrderWithInvoice;
+  duplicateOrderFolios: readonly string[];
+  expectedRecipientRfc: string | null;
+  emailConfigured: boolean;
+  adminRecipientEmail: string | null;
+  bytesLength: number;
+}): PortalAutoSendEvaluation {
+  const invoice = input.order.technicianInvoice;
+  const expected = resolveExpectedPricing(input.order);
+  const reasons: string[] = [];
+
+  if (!invoice || !expected) {
+    return { eligible: false, reasons: ['ORDER_NOT_ELIGIBLE_FOR_AUTO_SEND'] };
+  }
+
+  let confirmed: { subtotal: Prisma.Decimal; iva: Prisma.Decimal; total: Prisma.Decimal } | null =
+    null;
+  if (
+    invoice.extractedSubtotal === null ||
+    invoice.extractedIva === null ||
+    invoice.extractedTotal === null
+  ) {
+    reasons.push('EXTRACTED_AMOUNTS_INCOMPLETE');
+  } else {
+    const subtotal = toFixedDecimal(invoice.extractedSubtotal);
+    const iva = toFixedDecimal(invoice.extractedIva);
+    const total = toFixedDecimal(invoice.extractedTotal);
+    const comparison = computeComparison(
+      { subtotal, iva, total },
+      {
+        subtotal: toFixedDecimal(expected.subtotal),
+        iva: toFixedDecimal(expected.ivaAmount),
+        total: toFixedDecimal(expected.totalWithIva),
+      },
+    );
+    if (
+      comparison.subtotalMatches &&
+      comparison.ivaMatches &&
+      comparison.totalMatches &&
+      comparison.internalSumMatches
+    ) {
+      confirmed = { subtotal, iva, total };
+    } else {
+      reasons.push('AMOUNTS_MISMATCH');
+    }
+  }
+
+  const satWarnings = buildSatWarnings(
+    invoice,
+    expected,
+    input.duplicateOrderFolios,
+    input.expectedRecipientRfc,
+  );
+  for (const warning of satWarnings) {
+    reasons.push(warning.code);
+  }
+  if (invoice.satVerificationStatus !== 'VERIFIED_ACTIVE' && satWarnings.length === 0) {
+    reasons.push('SAT_NOT_VERIFIED_ACTIVE');
+  }
+
+  if (!input.emailConfigured) {
+    reasons.push('EMAIL_SENDER_NOT_CONFIGURED');
+  }
+  if (!input.adminRecipientEmail) {
+    reasons.push('ADMIN_RECIPIENT_EMAIL_NOT_CONFIGURED');
+  }
+  if (input.bytesLength > MAX_TECHNICIAN_INVOICE_EMAIL_BYTES) {
+    reasons.push('INVOICE_FILE_TOO_LARGE');
+  }
+
+  if (reasons.length > 0 || !confirmed) {
+    return { eligible: false, reasons: [...new Set(reasons)] };
+  }
+
+  return {
+    eligible: true,
+    expected,
+    confirmed,
+    invoiceFolio: invoice.extractedFolio ?? null,
+  };
 }
 
 export class TechnicianInvoiceService {
@@ -900,6 +1002,14 @@ export class TechnicianInvoiceService {
     orderId: string,
     actorUserId: string,
   ): Promise<SendTechnicianInvoiceEmailResult> {
+    return this.deliverInvoiceEmail(orderId, actorUserId, { sentById: actorUserId });
+  }
+
+  private async deliverInvoiceEmail(
+    orderId: string,
+    actorUserId: string,
+    options?: { sentById?: string | null; prefetchedBytes?: Uint8Array },
+  ): Promise<SendTechnicianInvoiceEmailResult> {
     const order = await this.requireOrder(orderId);
     const invoice = order.technicianInvoice;
     if (!invoice) {
@@ -962,21 +1072,25 @@ export class TechnicianInvoiceService {
       );
     }
 
-    if (!this.drive) {
-      throw new AppError(
-        503,
-        'DRIVE_STORAGE_DISABLED',
-        'El almacenamiento en Google Drive no está disponible.',
-      );
-    }
-
-    const bytes = await readTechnicianInvoicePdf(this.drive, invoice.objectKey);
-    if (!bytes) {
-      throw new AppError(
-        404,
-        'TECHNICIAN_INVOICE_FILE_NOT_FOUND',
-        'El archivo PDF de la factura no se encontró en Google Drive.',
-      );
+    let bytes: Uint8Array | null;
+    if (options?.prefetchedBytes !== undefined) {
+      bytes = options.prefetchedBytes;
+    } else {
+      if (!this.drive) {
+        throw new AppError(
+          503,
+          'DRIVE_STORAGE_DISABLED',
+          'El almacenamiento en Google Drive no está disponible.',
+        );
+      }
+      bytes = await readTechnicianInvoicePdf(this.drive, invoice.objectKey);
+      if (!bytes) {
+        throw new AppError(
+          404,
+          'TECHNICIAN_INVOICE_FILE_NOT_FOUND',
+          'El archivo PDF de la factura no se encontró en Google Drive.',
+        );
+      }
     }
 
     if (bytes.byteLength > MAX_TECHNICIAN_INVOICE_EMAIL_BYTES) {
@@ -991,7 +1105,11 @@ export class TechnicianInvoiceService {
     const technicianName = order.technician?.name ?? order.technicianNameSnapshot ?? 'Técnico';
     const technicianKey =
       order.technician?.externalKey ?? order.technicianExternalKeySnapshot ?? null;
-    const validatorName = invoice.validatedBy?.name ?? 'Administrador';
+    const validatorName =
+      invoice.validatedBy?.name ??
+      (invoice.validatedById === null
+        ? 'Validación automática (PDF y SAT verificados)'
+        : 'Administrador');
     const hasDiscrepancy = invoice.validationStatus === 'MISMATCH';
     const confirmedSubtotal = toDecimalString(invoice.confirmedSubtotal);
     const confirmedIva = toDecimalString(invoice.confirmedIva);
@@ -1065,7 +1183,7 @@ export class TechnicianInvoiceService {
             paymentStatus: 'PENDING_PAYMENT',
             sentToEmail: recipient,
             sentAt,
-            sentById: actorUserId,
+            sentById: options?.sentById === undefined ? actorUserId : options.sentById,
             lastMessageId: delivered.messageId,
           },
         });
@@ -1827,5 +1945,243 @@ export class TechnicianInvoiceService {
           )
         : null,
     };
+  }
+
+  private toPortalOrder(order: OrderWithInvoice): TechnicianPortalInvoiceOrder {
+    const expectedPricing = resolveExpectedPricing(order);
+    if (!expectedPricing) {
+      throw new AppError(
+        409,
+        'TECHNICIAN_INVOICE_INELIGIBLE',
+        'La orden no tiene un importe válido para facturar.',
+      );
+    }
+
+    const invoice = order.technicianInvoice;
+    const isSent = invoice?.emailStatus === 'SENT';
+    const isPaid = isSent && invoice?.paymentStatus === 'PAID';
+    const isPricingStale =
+      invoice !== null &&
+      !isSent &&
+      invoice.expectedPricingVersion !== null &&
+      invoice.expectedPricingVersion !== (order.pricingVersion ?? 1);
+
+    let status: TechnicianPortalInvoiceStatus;
+    if (!invoice) {
+      status = 'MISSING';
+    } else if (isPaid) {
+      status = 'PAID';
+    } else if (isSent) {
+      status = 'AWAITING_PAYMENT';
+    } else if (isPricingStale) {
+      status = 'STALE';
+    } else if (invoice.validationStatus === 'VALIDATED') {
+      status = 'VALIDATED';
+    } else if (invoice.validationStatus === 'MISMATCH') {
+      status = 'MISMATCH';
+    } else {
+      status = 'PENDING_REVIEW';
+    }
+
+    return {
+      orderId: order.id,
+      folio: order.folio,
+      serviceType: order.serviceType,
+      orderStatus: order.status === 'FAILED_APPOINTMENT' ? 'FAILED_APPOINTMENT' : 'COMPLETED',
+      clientName: order.clientNameSnapshot,
+      scheduledAt: order.scheduledAt.toISOString(),
+      completedAt: order.completedAt ? order.completedAt.toISOString() : null,
+      expectedPricing,
+      status,
+      canUpload: !isSent,
+      isPricingStale,
+      invoice: invoice
+        ? {
+            fileName: invoice.fileName,
+            invoiceFolio: invoice.invoiceFolio,
+            uploadedAt: invoice.createdAt.toISOString(),
+            confirmedTotal: toDecimalString(invoice.confirmedTotal),
+            hasDiscrepancy: invoice.validationStatus === 'MISMATCH',
+            discrepancySummary:
+              invoice.validationStatus === 'MISMATCH' ? invoice.validationNotes : null,
+            paymentReceiptUploadedAt: invoice.paymentReceiptUploadedAt
+              ? invoice.paymentReceiptUploadedAt.toISOString()
+              : null,
+          }
+        : null,
+    };
+  }
+
+  public async listPortalOrders(actorUserId: string): Promise<TechnicianPortalInvoicesResponse> {
+    await assertIndividualTechnician(
+      this.prisma,
+      { id: actorUserId, role: 'TECHNICIAN' },
+      'Solo las cuentas de técnico individual pueden subir facturas.',
+    );
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: actorUserId },
+      select: {
+        technicianId: true,
+        technician: {
+          select: {
+            id: true,
+            name: true,
+            externalKey: true,
+            issuesInvoice: true,
+          },
+        },
+      },
+    });
+    if (!user?.technicianId || !user.technician) {
+      throw new AppError(
+        403,
+        'FORBIDDEN',
+        'Esta cuenta no tiene un técnico individual vinculado.',
+      );
+    }
+
+    const technician = user.technician;
+    if (!technician.issuesInvoice) {
+      return { technician, orders: [] };
+    }
+
+    const orders = await this.prisma.order.findMany({
+      where: {
+        technicianId: technician.id,
+        status: { in: ['COMPLETED', 'FAILED_APPOINTMENT'] },
+        pricingTotal: { gt: 0 },
+        nonInvoicingPayoutItem: { is: null },
+      },
+      orderBy: [{ completedAt: 'desc' }, { scheduledAt: 'desc' }],
+      select: orderWithInvoiceSelect,
+    });
+
+    return {
+      technician,
+      orders: orders.map((order) => this.toPortalOrder(order)),
+    };
+  }
+
+  public async uploadForTechnician(
+    orderId: string,
+    actorUserId: string,
+    rawFileName: string | null,
+    bytes: Uint8Array,
+  ): Promise<TechnicianPortalInvoiceOrder> {
+    await assertIndividualTechnician(
+      this.prisma,
+      { id: actorUserId, role: 'TECHNICIAN' },
+      'Solo las cuentas de técnico individual pueden subir facturas.',
+    );
+    await assertOrderAccess(
+      this.prisma,
+      { id: actorUserId, role: 'TECHNICIAN' },
+      orderId,
+      'Solo puedes subir facturas de tus propias órdenes.',
+    );
+
+    await this.upload(orderId, actorUserId, rawFileName, bytes);
+
+    const uploadedOrder = await this.requireOrder(orderId);
+    const config = await this.scheduleService.getConfig();
+    const adminRecipientEmail = config.adminRecipientEmail?.trim() || null;
+    const duplicateOrderFolios = await this.findDuplicateOrderFolios(
+      uploadedOrder.id,
+      uploadedOrder.technicianInvoice?.satUuid ?? null,
+    );
+
+    const evaluation = evaluatePortalAutoSend({
+      order: uploadedOrder,
+      duplicateOrderFolios,
+      expectedRecipientRfc: this.expectedRecipientRfc,
+      emailConfigured: this.sender !== undefined,
+      adminRecipientEmail,
+      bytesLength: bytes.byteLength,
+    });
+
+    if (!evaluation.eligible) {
+      await this.prisma.auditLog.create({
+        data: {
+          action: 'TECHNICIAN_INVOICE_AUTO_SEND_SKIPPED',
+          actorUserId,
+          entityType: 'Order',
+          entityId: uploadedOrder.id,
+          after: {
+            technicianInvoiceId: uploadedOrder.technicianInvoice?.id ?? null,
+            reasons: evaluation.reasons,
+          } as Prisma.InputJsonValue,
+        },
+      });
+      return this.toPortalOrder(uploadedOrder);
+    }
+
+    const invoice = uploadedOrder.technicianInvoice!;
+    const validatedAt = new Date();
+    const expectedSubtotal = toFixedDecimal(evaluation.expected.subtotal);
+    const expectedIva = toFixedDecimal(evaluation.expected.ivaAmount);
+    const expectedTotal = toFixedDecimal(evaluation.expected.totalWithIva);
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.technicianInvoice.update({
+        where: { id: invoice.id },
+        data: {
+          invoiceFolio: evaluation.invoiceFolio,
+          confirmedSubtotal: evaluation.confirmed.subtotal,
+          confirmedIva: evaluation.confirmed.iva,
+          confirmedTotal: evaluation.confirmed.total,
+          expectedPricingVersion: evaluation.expected.pricingVersion,
+          expectedSubtotal,
+          expectedIva,
+          expectedTotal,
+          validationStatus: 'VALIDATED',
+          validationNotes: AUTO_VALIDATION_NOTE,
+          validatedById: null,
+          validatedAt,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          action: 'TECHNICIAN_INVOICE_AUTO_VALIDATED',
+          actorUserId,
+          entityType: 'Order',
+          entityId: uploadedOrder.id,
+          after: {
+            technicianInvoiceId: invoice.id,
+            invoiceFolio: evaluation.invoiceFolio,
+            confirmedSubtotal: evaluation.confirmed.subtotal.toFixed(2),
+            confirmedIva: evaluation.confirmed.iva.toFixed(2),
+            confirmedTotal: evaluation.confirmed.total.toFixed(2),
+            expectedPricingVersion: evaluation.expected.pricingVersion,
+            satUuid: invoice.satUuid,
+            satVerificationStatus: invoice.satVerificationStatus,
+          } as Prisma.InputJsonValue,
+        },
+      });
+    });
+
+    await this.deliverInvoiceEmail(orderId, actorUserId, {
+      sentById: null,
+      prefetchedBytes: bytes,
+    });
+
+    const finalOrder = await this.requireOrder(orderId);
+    return this.toPortalOrder(finalOrder);
+  }
+
+  public async getFileForTechnician(orderId: string, actorUserId: string) {
+    await assertIndividualTechnician(
+      this.prisma,
+      { id: actorUserId, role: 'TECHNICIAN' },
+      'Solo las cuentas de técnico individual pueden consultar facturas.',
+    );
+    await assertOrderAccess(
+      this.prisma,
+      { id: actorUserId, role: 'TECHNICIAN' },
+      orderId,
+      'Solo puedes consultar facturas de tus propias órdenes.',
+    );
+    return this.getFile(orderId);
   }
 }

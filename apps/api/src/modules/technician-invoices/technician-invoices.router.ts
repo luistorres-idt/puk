@@ -161,3 +161,50 @@ export function createTechnicianInvoicesRouter(options: {
 
   return router;
 }
+
+export function createTechnicianInvoicePortalRouter(options: {
+  technicianInvoiceService: TechnicianInvoiceService;
+  requireAccess: RequestHandler;
+}): Router {
+  const router = Router();
+  router.use(options.requireAccess, authorize('orders:execute'));
+
+  router.get('/my-orders', async (request, response) => {
+    const result = await options.technicianInvoiceService.listPortalOrders(request.auth!.userId);
+    sendSuccess(response, result);
+  });
+
+  router.put(
+    '/my-orders/:id',
+    pdfUploadMiddleware,
+    validate({ params: IdParamsSchema }),
+    async (request, response) => {
+      const bytes = requirePdfBuffer(request.body);
+      const fileName = readUploadFileName(request.headers['x-file-name']);
+      const order = await options.technicianInvoiceService.uploadForTechnician(
+        String(request.params.id),
+        request.auth!.userId,
+        fileName,
+        bytes,
+      );
+      sendSuccess(response, order);
+    },
+  );
+
+  router.get(
+    '/my-orders/:id/file',
+    validate({ params: IdParamsSchema }),
+    async (request, response) => {
+      const file = await options.technicianInvoiceService.getFileForTechnician(
+        String(request.params.id),
+        request.auth!.userId,
+      );
+      response.setHeader('Content-Type', file.mimeType);
+      response.setHeader('Content-Disposition', `inline; filename="${file.fileName}"`);
+      response.setHeader('Cache-Control', 'private, no-store');
+      response.send(Buffer.from(file.bytes));
+    },
+  );
+
+  return router;
+}

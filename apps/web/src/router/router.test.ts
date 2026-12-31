@@ -101,7 +101,7 @@ describe('router navigation guards', () => {
     expect(router.currentRoute.value.name).toBe('admin-clients');
   });
 
-  it('blocks an individual technician from the administrator management route', async () => {
+  it('restricts an individual technician strictly to /my-invoices', async () => {
     const session = useSessionStore();
     session.acceptSession('test-token', {
       id: '00000000-0000-4000-8000-000000000002',
@@ -113,17 +113,35 @@ describe('router navigation guards', () => {
       technicianId: '00000000-0000-4000-8000-000000000003',
     });
 
+    await router.push('/login');
+    expect(router.currentRoute.value.name).toBe('my-invoices');
+
+    await router.push('/');
+    expect(router.currentRoute.value.name).toBe('my-invoices');
+
+    await router.push('/orders');
+    expect(router.currentRoute.value.name).toBe('my-invoices');
+
+    await router.push('/orders/00000000-0000-4000-8000-000000000010/execute');
+    expect(router.currentRoute.value.name).toBe('my-invoices');
+
+    await router.push('/work-order');
+    expect(router.currentRoute.value.name).toBe('my-invoices');
+
     await router.push('/admin/users');
-    expect(router.currentRoute.value.name).toBe('home');
+    expect(router.currentRoute.value.name).toBe('my-invoices');
 
     await router.push('/admin/clients');
-    expect(router.currentRoute.value.name).toBe('home');
+    expect(router.currentRoute.value.name).toBe('my-invoices');
 
     await router.push('/billing');
-    expect(router.currentRoute.value.name).toBe('home');
+    expect(router.currentRoute.value.name).toBe('my-invoices');
 
     await router.push('/technical-reports');
-    expect(router.currentRoute.value.name).toBe('home');
+    expect(router.currentRoute.value.name).toBe('my-invoices');
+
+    await router.push('/my-invoices');
+    expect(router.currentRoute.value.name).toBe('my-invoices');
   });
 
   it('restricts BILLING role to /billing and /technical-reports and allows ADMIN access', async () => {

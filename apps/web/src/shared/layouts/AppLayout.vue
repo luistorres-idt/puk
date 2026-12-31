@@ -30,6 +30,7 @@ const adminDropdownOptions = [
 const homeTarget = computed(() => {
   if (session.user?.orderAccessMode === 'SHARED') return '/work-order';
   if (session.user?.role === 'BILLING') return '/billing';
+  if (session.user?.role === 'TECHNICIAN') return '/my-invoices';
   return '/';
 });
 
@@ -143,6 +144,15 @@ async function logout(): Promise<void> {
                 to="/technical-reports"
               >
                 Reporte Técnico
+              </router-link>
+            </template>
+            <template v-else-if="session.user.role === 'TECHNICIAN'">
+              <router-link
+                class="rounded px-2.5 py-1 text-sm font-medium text-slate-700 hover:bg-slate-100 hover:text-blue-800"
+                active-class="bg-blue-50 text-blue-900 font-semibold"
+                to="/my-invoices"
+              >
+                Mis Facturas
               </router-link>
             </template>
             <template v-else>
@@ -278,6 +288,16 @@ async function logout(): Promise<void> {
               @click="isMobileMenuOpen = false"
             >
               Reporte Técnico
+            </router-link>
+          </template>
+          <template v-else-if="session.user.role === 'TECHNICIAN'">
+            <router-link
+              class="rounded-lg px-3 py-2 text-sm font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-900"
+              active-class="bg-blue-50 text-blue-900 font-semibold"
+              to="/my-invoices"
+              @click="isMobileMenuOpen = false"
+            >
+              Mis Facturas
             </router-link>
           </template>
           <template v-else>

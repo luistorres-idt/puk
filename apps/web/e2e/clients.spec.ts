@@ -120,7 +120,7 @@ test('administrator creates a local client and manages recipients without Sheets
 test('individual technician cannot open client administration', async ({ page }) => {
   const requests = await mockClients(page, 'TECHNICIAN');
   await page.goto('/admin/clients');
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL(/\/my-invoices$/);
   await expect(page.getByRole('heading', { name: 'Clientes y correos' })).toHaveCount(0);
   expect(requests.some((request) => request.includes('/clients'))).toBe(false);
 });

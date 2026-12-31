@@ -6,6 +6,8 @@ import {
   ValidateTechnicianInvoiceSchema,
   TechnicianInvoiceContextSchema,
   SendTechnicianInvoiceEmailResultSchema,
+  TechnicianPortalInvoiceOrderSchema,
+  TechnicianPortalInvoicesResponseSchema,
   NonInvoicingPayoutSummarySchema,
   NonInvoicingPayoutBatchSummarySchema,
   NonInvoicingPayoutBatchDetailSchema,
@@ -295,6 +297,57 @@ export const openApiDocument = {
               'image/webp': { schema: { type: 'string', format: 'binary' } },
             },
           },
+          '503': { description: 'Google Drive storage is disabled.' },
+        },
+      },
+    },
+    '/api/v1/technician-invoices/my-orders': {
+      get: {
+        operationId: 'listMyTechnicianInvoiceOrders',
+        summary: 'List billable orders and invoice status for the linked individual technician',
+        responses: {
+          '200': clientResponse(TechnicianPortalInvoicesResponseSchema),
+          '401': { description: 'Authentication required.' },
+          '403': { description: 'Individual technician account with linked technician required.' },
+        },
+      },
+    },
+    '/api/v1/technician-invoices/my-orders/{id}': {
+      put: {
+        operationId: 'uploadMyTechnicianInvoicePdf',
+        summary:
+          'Upload or replace the PDF invoice for an order assigned to the linked individual technician (before admin sends it). Automatically validates and emails Administration (AWAITING_PAYMENT) when extracted amounts match exactly and SAT verification returns VERIFIED_ACTIVE without warnings; otherwise remains in PENDING_REVIEW for manual review.',
+        parameters: [orderIdParameter],
+        requestBody: {
+          required: true,
+          content: { 'application/pdf': { schema: { type: 'string', format: 'binary' } } },
+        },
+        responses: {
+          '200': clientResponse(TechnicianPortalInvoiceOrderSchema),
+          '401': { description: 'Authentication required.' },
+          '403': { description: 'Individual technician owning this order required.' },
+          '404': { description: 'Order not found.' },
+          '409': { description: 'Order is ineligible or invoice was already sent.' },
+          '413': { description: 'PDF exceeds the 15 MiB upload limit.' },
+          '415': { description: 'File must be a valid PDF.' },
+          '503': { description: 'Google Drive storage is disabled.' },
+        },
+      },
+    },
+    '/api/v1/technician-invoices/my-orders/{id}/file': {
+      get: {
+        operationId: 'getMyTechnicianInvoiceFile',
+        summary:
+          'Stream the stored PDF invoice inline for an order assigned to the linked individual technician',
+        parameters: [orderIdParameter],
+        responses: {
+          '200': {
+            description: 'PDF file stream.',
+            content: { 'application/pdf': { schema: { type: 'string', format: 'binary' } } },
+          },
+          '401': { description: 'Authentication required.' },
+          '403': { description: 'Individual technician owning this order required.' },
+          '404': { description: 'Order or invoice not found.' },
           '503': { description: 'Google Drive storage is disabled.' },
         },
       },

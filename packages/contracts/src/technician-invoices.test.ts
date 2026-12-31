@@ -4,6 +4,7 @@ import { OrderListQuerySchema } from './orders.js';
 import {
   SendTechnicianInvoiceEmailResultSchema,
   TechnicianInvoiceContextSchema,
+  TechnicianPortalInvoicesResponseSchema,
   ValidateTechnicianInvoiceSchema,
 } from './technician-invoices.js';
 
@@ -173,5 +174,48 @@ describe('technician invoice contracts', () => {
     expect(
       v.safeParse(OrderListQuerySchema, { technicianInvoiceFilter: 'INVALID' }).success,
     ).toBe(false);
+  });
+
+  it('validates technician portal invoices response without exposing admin recipient fields', () => {
+    const parsed = v.parse(TechnicianPortalInvoicesResponseSchema, {
+      technician: {
+        id: '00000000-0000-4000-8000-000000000050',
+        name: 'Roberto Vázquez',
+        externalKey: 'TEC-0050',
+        issuesInvoice: true,
+      },
+      orders: [
+        {
+          orderId: '00000000-0000-4000-8000-000000000001',
+          folio: 'OS-1001',
+          serviceType: 'INSTALLATION',
+          orderStatus: 'COMPLETED',
+          clientName: 'Cliente Norte',
+          scheduledAt: '2026-12-28T17:00:00.000Z',
+          completedAt: '2026-12-28T18:00:00.000Z',
+          expectedPricing: {
+            pricingVersion: 1,
+            subtotal: '1000.00',
+            ivaRate: '0.1600',
+            ivaAmount: '160.00',
+            totalWithIva: '1160.00',
+          },
+          status: 'MISMATCH',
+          canUpload: true,
+          isPricingStale: false,
+          invoice: {
+            fileName: 'factura.pdf',
+            invoiceFolio: 'FAC-1',
+            uploadedAt: '2026-12-28T19:00:00.000Z',
+            confirmedTotal: '1165.00',
+            hasDiscrepancy: true,
+            discrepancySummary: 'Diferencia en IVA: $5.00 MXN.',
+            paymentReceiptUploadedAt: null,
+          },
+        },
+      ],
+    });
+    expect(parsed.orders).toHaveLength(1);
+    expect(parsed.orders[0]?.status).toBe('MISMATCH');
   });
 });

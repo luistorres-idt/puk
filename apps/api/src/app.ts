@@ -37,6 +37,7 @@ import {
   type ReportEmailService,
 } from './modules/reports/index.js';
 import {
+  createTechnicianInvoicePortalRouter,
   createTechnicianInvoicesRouter,
   type TechnicianInvoiceService,
 } from './modules/technician-invoices/index.js';
@@ -188,6 +189,13 @@ export function createApp(options: AppOptions = {}): Express {
       app.use(
         '/api/v1/orders',
         createTechnicianInvoicesRouter({
+          technicianInvoiceService: options.technicianInvoiceService,
+          requireAccess,
+        }),
+      );
+      app.use(
+        '/api/v1/technician-invoices',
+        createTechnicianInvoicePortalRouter({
           technicianInvoiceService: options.technicianInvoiceService,
           requireAccess,
         }),

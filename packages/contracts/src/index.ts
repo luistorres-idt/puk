@@ -273,6 +273,10 @@ export {
   TechnicianInvoiceSummarySchema,
   TechnicianInvoiceContextSchema,
   SendTechnicianInvoiceEmailResultSchema,
+  TechnicianPortalInvoiceStatusSchema,
+  TechnicianPortalInvoiceFileSchema,
+  TechnicianPortalInvoiceOrderSchema,
+  TechnicianPortalInvoicesResponseSchema,
   type TechnicianInvoiceExtractionStatus,
   type TechnicianInvoiceValidationStatus,
   type TechnicianInvoiceEmailStatus,
@@ -289,6 +293,10 @@ export {
   type TechnicianInvoiceSummary,
   type TechnicianInvoiceContext,
   type SendTechnicianInvoiceEmailResult,
+  type TechnicianPortalInvoiceStatus,
+  type TechnicianPortalInvoiceFile,
+  type TechnicianPortalInvoiceOrder,
+  type TechnicianPortalInvoicesResponse,
 } from './technician-invoices.js';
 
 export {

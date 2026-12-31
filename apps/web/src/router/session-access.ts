@@ -10,6 +10,7 @@ export interface SessionAccessRoute {
 function defaultRouteForUser(user: SessionUser): RouteLocationRaw {
   if (user.orderAccessMode === 'SHARED') return { name: 'work-order' };
   if (user.role === 'BILLING') return { name: 'billing' };
+  if (user.role === 'TECHNICIAN') return { name: 'my-invoices' };
   return { name: 'home' };
 }
 
@@ -40,7 +41,14 @@ export function resolveSessionAccessRedirect(
     return undefined;
   }
 
-  if (route.name === 'work-order') return { name: 'home' };
+  if (user.role === 'TECHNICIAN') {
+    if (route.name !== 'my-invoices') {
+      return { name: 'my-invoices' };
+    }
+    return undefined;
+  }
+
+  if (route.name === 'work-order' || route.name === 'my-invoices') return { name: 'home' };
 
   const requiresRoles = route.meta.requiresRoles as readonly UserRole[] | undefined;
   if (requiresRoles !== undefined && !requiresRoles.includes(user.role)) {
