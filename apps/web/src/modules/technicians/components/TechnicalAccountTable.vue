@@ -1,15 +1,28 @@
 <script setup lang="ts">
-import type { AdminUserListItem, SharedTechnicianAccessConfig } from '@puk/contracts';
-import { NAlert, NButton, NEmpty, NInput, NPopconfirm, NSpin, NTable, NTag } from 'naive-ui';
+import {
+  doesTechnicianIssueInvoice,
+  type AdminUserListItem,
+  type SharedTechnicianAccessConfig,
+} from '@puk/contracts';
+import { NAlert, NButton, NCard, NEmpty, NInput, NPopconfirm, NSpin, NTable, NTag } from 'naive-ui';
+import type { Technician } from '../api.js';
 
-defineProps<{
+const props = defineProps<{
   config: SharedTechnicianAccessConfig | null;
   error: string | null;
   filteredTechnicians: AdminUserListItem[];
   loading: boolean;
   search: string;
   technicianCount: number;
+  techniciansById: Map<string, Technician>;
 }>();
+
+function linkedTechnicianLabel(technicianId: string | null): string | null {
+  if (!technicianId) return null;
+  const tech = props.techniciansById.get(technicianId);
+  if (!tech) return 'Técnico vinculado';
+  return `${tech.name} · ${doesTechnicianIssueInvoice(tech.invoice) ? 'Factura Sí' : 'Sin factura'}`;
+}
 
 const emit = defineEmits<{
   retry: [];
@@ -72,12 +85,20 @@ const emit = defineEmits<{
             <td class="font-medium text-slate-900">{{ user.name }}</td>
             <td class="text-slate-600 font-mono text-xs">{{ user.email }}</td>
             <td>
-              <n-tag v-if="user.id === config?.userId" size="small" type="info" round>
-                Cuenta Compartida Taller
-              </n-tag>
-              <n-tag v-else-if="user.technicianId" size="small" type="default" round>
-                Técnico Individual
-              </n-tag>
+              <template v-if="user.id === config?.userId">
+                <n-tag size="small" type="info" round> Cuenta Compartida Taller </n-tag>
+              </template>
+              <template v-else-if="user.technicianId">
+                <div class="space-y-0.5">
+                  <span class="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700">
+                    <span class="h-1.5 w-1.5 rounded-full bg-blue-500" aria-hidden="true" />
+                    Técnico Individual
+                  </span>
+                  <p class="text-xs text-slate-500">
+                    {{ linkedTechnicianLabel(user.technicianId) }}
+                  </p>
+                </div>
+              </template>
               <n-tag v-else size="small" type="warning" round>Cuenta Taller (Libre)</n-tag>
             </td>
             <td>

@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { OrderStatusSchema } from './orders.js';
+import { OrderServiceTypeSchema, OrderStatusSchema } from './orders.js';
 
 const uuid = v.pipe(v.string(), v.uuid());
 
@@ -256,6 +256,59 @@ export type TechnicianInvoiceExpectedPricing = v.InferOutput<
 export type TechnicianInvoiceComparison = v.InferOutput<typeof TechnicianInvoiceComparisonSchema>;
 export type TechnicianInvoiceSummary = v.InferOutput<typeof TechnicianInvoiceSummarySchema>;
 export type TechnicianInvoiceContext = v.InferOutput<typeof TechnicianInvoiceContextSchema>;
+export const TechnicianPortalInvoiceStatusSchema = v.picklist([
+  'MISSING',
+  'PENDING_REVIEW',
+  'VALIDATED',
+  'MISMATCH',
+  'STALE',
+  'AWAITING_PAYMENT',
+  'PAID',
+]);
+
+export const TechnicianPortalInvoiceFileSchema = v.object({
+  fileName: v.string(),
+  invoiceFolio: v.nullable(v.string()),
+  uploadedAt: v.string(),
+  confirmedTotal: v.nullable(v.string()),
+  hasDiscrepancy: v.boolean(),
+  discrepancySummary: v.nullable(v.string()),
+  paymentReceiptUploadedAt: v.nullable(v.string()),
+});
+
+export const TechnicianPortalInvoiceOrderSchema = v.object({
+  orderId: uuid,
+  folio: v.string(),
+  serviceType: OrderServiceTypeSchema,
+  orderStatus: v.picklist(['COMPLETED', 'FAILED_APPOINTMENT']),
+  clientName: v.string(),
+  scheduledAt: v.string(),
+  completedAt: v.nullable(v.string()),
+  expectedPricing: TechnicianInvoiceExpectedPricingSchema,
+  status: TechnicianPortalInvoiceStatusSchema,
+  canUpload: v.boolean(),
+  isPricingStale: v.boolean(),
+  invoice: v.nullable(TechnicianPortalInvoiceFileSchema),
+});
+
+export const TechnicianPortalInvoicesResponseSchema = v.object({
+  technician: v.object({
+    id: uuid,
+    name: v.string(),
+    externalKey: v.nullable(v.string()),
+    issuesInvoice: v.boolean(),
+  }),
+  orders: v.array(TechnicianPortalInvoiceOrderSchema),
+});
+
+export type TechnicianPortalInvoiceStatus = v.InferOutput<
+  typeof TechnicianPortalInvoiceStatusSchema
+>;
+export type TechnicianPortalInvoiceFile = v.InferOutput<typeof TechnicianPortalInvoiceFileSchema>;
+export type TechnicianPortalInvoiceOrder = v.InferOutput<typeof TechnicianPortalInvoiceOrderSchema>;
+export type TechnicianPortalInvoicesResponse = v.InferOutput<
+  typeof TechnicianPortalInvoicesResponseSchema
+>;
 export type SendTechnicianInvoiceEmailResult = v.InferOutput<
   typeof SendTechnicianInvoiceEmailResultSchema
 >;

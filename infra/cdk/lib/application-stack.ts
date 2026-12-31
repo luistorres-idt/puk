@@ -158,7 +158,7 @@ export class PukStagingApplicationStack extends Stack {
         LOG_LEVEL: 'info',
         MAX_EVIDENCE_BYTES: '10485760',
         MAX_SIGNATURE_BYTES: '1048576',
-        MIN_PASSWORD_LENGTH: '12',
+        MIN_PASSWORD_LENGTH: '8',
         NODE_ENV: 'production',
         OUTBOX_POLL_INTERVAL_MS: '5000',
         PORT: '3000',

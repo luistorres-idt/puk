@@ -742,4 +742,403 @@ describe('TechnicianInvoiceService', () => {
       sentToEmail: 'admin@example.com',
     });
   });
+
+  it('lists only sanitized portal orders for a linked invoicing individual technician and rejects shared/other access', async () => {
+    const techId = '00000000-0000-4000-8000-000000000050';
+    const otherTechId = '00000000-0000-4000-8000-000000000060';
+    const sharedUserId = '00000000-0000-4000-8000-000000000077';
+    const techUserId = '00000000-0000-4000-8000-000000000088';
+
+    const portalOrder: Record<string, unknown> = createOrder({
+      serviceType: 'INSTALLATION',
+      technicianId: techId,
+      completedAt: new Date('2026-12-28T18:00:00.000Z'),
+      scheduledAt: new Date('2026-12-28T17:00:00.000Z'),
+      technicianInvoice: createInvoiceRecord({
+        validationStatus: 'MISMATCH',
+        validationNotes: 'Diferencia en IVA: $5.00 MXN.',
+        sentToEmail: 'secreto@empresa.com',
+        discrepancyAlertRecipient: 'alertas@empresa.com',
+      }),
+      nonInvoicingPayoutItem: null,
+    });
+
+    const portalPrisma = {
+      ...prisma,
+      sharedTechnicianAccess: {
+        findUnique: vi.fn(async () => ({ userId: sharedUserId, orderId: null })),
+      },
+      user: {
+        findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
+          if (where.id === sharedUserId) {
+            return { active: true, technicianId: null, technician: null };
+          }
+          return {
+            active: true,
+            technicianId: techId,
+            technician: {
+              id: techId,
+              name: 'Roberto Vázquez',
+              externalKey: 'TEC-0050',
+              issuesInvoice: true,
+            },
+          };
+        }),
+      },
+      order: {
+        findMany: vi.fn(async () => [portalOrder]),
+        findUnique: vi.fn(async () => portalOrder),
+      },
+    } as unknown as PrismaClient;
+
+    const portalService = new TechnicianInvoiceService(portalPrisma, scheduleService, {
+      drive,
+      sender,
+      satVerifier,
+    });
+
+    await expect(portalService.listPortalOrders(sharedUserId)).rejects.toMatchObject({
+      status: 403,
+    });
+
+    const listed = await portalService.listPortalOrders(techUserId);
+    expect(listed.orders).toHaveLength(1);
+    expect(listed.orders[0]?.status).toBe('MISMATCH');
+    expect(listed.orders[0]?.invoice?.hasDiscrepancy).toBe(true);
+    expect(listed.orders[0]?.invoice).not.toHaveProperty('sentToEmail');
+    expect(listed.orders[0]?.invoice).not.toHaveProperty('discrepancyAlertRecipient');
+
+    // Reject accessing another technician's order
+    portalOrder.technicianId = otherTechId as never;
+    await expect(
+      portalService.uploadForTechnician(ORDER_ID, techUserId, 'ajena.pdf', VALID_PDF),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(portalService.getFileForTechnician(ORDER_ID, techUserId)).rejects.toMatchObject({
+      status: 403,
+    });
+  });
+
+  it('returns empty orders list for a linked non-invoicing technician', async () => {
+    const techId = '00000000-0000-4000-8000-000000000051';
+    const techUserId = '00000000-0000-4000-8000-000000000089';
+    const findMany = vi.fn(async () => []);
+    const portalPrisma = {
+      ...prisma,
+      sharedTechnicianAccess: { findUnique: vi.fn(async () => null) },
+      user: {
+        findUnique: vi.fn(async () => ({
+          active: true,
+          technicianId: techId,
+          technician: {
+            id: techId,
+            name: 'Carlos Sin Factura',
+            externalKey: 'TEC-0051',
+            issuesInvoice: false,
+          },
+        })),
+      },
+      order: { findMany },
+    } as unknown as PrismaClient;
+
+    const portalService = new TechnicianInvoiceService(portalPrisma, scheduleService, {
+      drive,
+      sender,
+      satVerifier,
+    });
+    const listed = await portalService.listPortalOrders(techUserId);
+    expect(listed.technician.issuesInvoice).toBe(false);
+    expect(listed.orders).toEqual([]);
+    expect(findMany).not.toHaveBeenCalled();
+  });
+
+  describe('portal auto-validation and auto-send', () => {
+    const techId = '00000000-0000-4000-8000-000000000052';
+    const techUserId = '00000000-0000-4000-8000-000000000090';
+    const VALID_QR =
+      'https://verificacfdi.facturaelectronica.sat.gob.mx/default.aspx?&id=FDBB0E11-D413-48C9-A945-A09D5F3C4ACE&re=LAGV830130BA8&rr=ITE151016B10&tt=1160.000000';
+    const MATCHING_TEXT = 'Folio: FAC-1001\nSubtotal: $1,000.00\nIVA 16%: $160.00\nTotal: $1,160.00';
+
+    function makePortalPrisma() {
+      state.order = createOrder({
+        serviceType: 'INSTALLATION',
+        technicianId: techId,
+        completedAt: new Date('2026-12-28T18:00:00.000Z'),
+        scheduledAt: new Date('2026-12-28T17:00:00.000Z'),
+        technician: {
+          id: techId,
+          name: 'Roberto Vázquez',
+          externalKey: 'TEC-0052',
+          issuesInvoice: true,
+        },
+        technicianInvoice: null,
+        nonInvoicingPayoutItem: null,
+      });
+
+      return {
+        ...prisma,
+        sharedTechnicianAccess: { findUnique: vi.fn(async () => null) },
+        user: {
+          findUnique: vi.fn(async () => ({
+            active: true,
+            technicianId: techId,
+            technician: {
+              id: techId,
+              name: 'Roberto Vázquez',
+              externalKey: 'TEC-0052',
+              issuesInvoice: true,
+            },
+          })),
+        },
+      } as unknown as PrismaClient;
+    }
+
+    function makeActiveSatVerifier(): SatCfdiVerificationPort {
+      return {
+        verify: vi.fn(async () => ({
+          status: 'VERIFIED_ACTIVE' as const,
+          statusCode: 'S - Comprobante obtenido satisfactoriamente.',
+          estado: 'Vigente',
+          esCancelable: 'Cancelable sin aceptación',
+          estatusCancelacion: null,
+          validacionEfos: '200',
+          checkedAt: new Date('2026-12-31T18:00:00.000Z'),
+        })),
+      };
+    }
+
+    it('auto-validates and auto-sends when extracted amounts match exactly and SAT is VERIFIED_ACTIVE without warnings', async () => {
+      const portalPrisma = makePortalPrisma();
+      const activeSat = makeActiveSatVerifier();
+      const portalService = new TechnicianInvoiceService(portalPrisma, scheduleService, {
+        drive,
+        sender,
+        satVerifier: activeSat,
+        expectedRecipientRfc: 'ITE151016B10',
+        pdfExtractor: {
+          extractText: async () => MATCHING_TEXT,
+          extractQrPayloads: async () => [VALID_QR],
+        },
+      });
+
+      const result = await portalService.uploadForTechnician(
+        ORDER_ID,
+        techUserId,
+        'factura-ok.pdf',
+        VALID_PDF,
+      );
+
+      expect(result.status).toBe('AWAITING_PAYMENT');
+      expect(result.canUpload).toBe(false);
+      expect(sender.send).toHaveBeenCalledTimes(1);
+      expect(sender.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          recipient: 'pagos@example.com',
+          text: expect.stringContaining('Validación automática (PDF y SAT verificados)'),
+        }),
+      );
+      expect(drive.client.getFile).not.toHaveBeenCalled();
+
+      const savedInvoice = state.order?.technicianInvoice as unknown as Record<string, unknown>;
+      expect(savedInvoice.validationStatus).toBe('VALIDATED');
+      expect(savedInvoice.validatedById).toBeNull();
+      expect(savedInvoice.sentById).toBeNull();
+      expect(savedInvoice.emailStatus).toBe('SENT');
+      expect(audits.map((a) => a.action)).toEqual(
+        expect.arrayContaining([
+          'TECHNICIAN_INVOICE_UPLOADED',
+          'TECHNICIAN_INVOICE_AUTO_VALIDATED',
+          'TECHNICIAN_INVOICE_EMAIL_SENT',
+        ]),
+      );
+    });
+
+    it('keeps PENDING_REVIEW without sending when extracted amounts differ from expected', async () => {
+      const portalPrisma = makePortalPrisma();
+      const portalService = new TechnicianInvoiceService(portalPrisma, scheduleService, {
+        drive,
+        sender,
+        satVerifier: makeActiveSatVerifier(),
+        expectedRecipientRfc: 'ITE151016B10',
+        pdfExtractor: {
+          extractText: async () => 'Subtotal: $1,000.00\nIVA 16%: $165.00\nTotal: $1,165.00',
+          extractQrPayloads: async () => [VALID_QR],
+        },
+      });
+
+      const result = await portalService.uploadForTechnician(
+        ORDER_ID,
+        techUserId,
+        'factura-diff.pdf',
+        VALID_PDF,
+      );
+
+      expect(result.status).toBe('PENDING_REVIEW');
+      expect(result.canUpload).toBe(true);
+      expect(sender.send).not.toHaveBeenCalled();
+      const skipped = audits.find((a) => a.action === 'TECHNICIAN_INVOICE_AUTO_SEND_SKIPPED');
+      expect(skipped?.after?.reasons).toEqual(expect.arrayContaining(['AMOUNTS_MISMATCH']));
+    });
+
+    it('keeps PENDING_REVIEW without sending when extracted PDF amounts are incomplete', async () => {
+      const portalPrisma = makePortalPrisma();
+      const portalService = new TechnicianInvoiceService(portalPrisma, scheduleService, {
+        drive,
+        sender,
+        satVerifier: makeActiveSatVerifier(),
+        expectedRecipientRfc: 'ITE151016B10',
+        pdfExtractor: {
+          extractText: async () => 'Documento escaneado sin montos legibles',
+          extractQrPayloads: async () => [VALID_QR],
+        },
+      });
+
+      const result = await portalService.uploadForTechnician(
+        ORDER_ID,
+        techUserId,
+        'factura-ilegible.pdf',
+        VALID_PDF,
+      );
+
+      expect(result.status).toBe('PENDING_REVIEW');
+      expect(result.canUpload).toBe(true);
+      expect(sender.send).not.toHaveBeenCalled();
+      const skipped = audits.find((a) => a.action === 'TECHNICIAN_INVOICE_AUTO_SEND_SKIPPED');
+      expect(skipped?.after?.reasons).toEqual(
+        expect.arrayContaining(['EXTRACTED_AMOUNTS_INCOMPLETE']),
+      );
+    });
+
+    it('keeps PENDING_REVIEW without sending when SAT is UNAVAILABLE or reports RFC/UUID warnings', async () => {
+      const portalPrisma = makePortalPrisma();
+      const unavailableSat: SatCfdiVerificationPort = {
+        verify: vi.fn(async () => {
+          throw new Error('SAT timeout');
+        }),
+      };
+      const unavailableService = new TechnicianInvoiceService(portalPrisma, scheduleService, {
+        drive,
+        sender,
+        satVerifier: unavailableSat,
+        expectedRecipientRfc: 'ITE151016B10',
+        pdfExtractor: {
+          extractText: async () => MATCHING_TEXT,
+          extractQrPayloads: async () => [VALID_QR],
+        },
+      });
+
+      const resUnavailable = await unavailableService.uploadForTechnician(
+        ORDER_ID,
+        techUserId,
+        'sat-down.pdf',
+        VALID_PDF,
+      );
+      expect(resUnavailable.status).toBe('PENDING_REVIEW');
+      expect(sender.send).not.toHaveBeenCalled();
+      expect(
+        audits.find((a) => a.action === 'TECHNICIAN_INVOICE_AUTO_SEND_SKIPPED')?.after?.reasons,
+      ).toEqual(expect.arrayContaining(['SAT_UNAVAILABLE']));
+
+      audits = [];
+      duplicateRows = [{ order: { folio: 'OS-0999' } }];
+      const warningService = new TechnicianInvoiceService(portalPrisma, scheduleService, {
+        drive,
+        sender,
+        satVerifier: makeActiveSatVerifier(),
+        expectedRecipientRfc: 'OTR010101AAA',
+        pdfExtractor: {
+          extractText: async () => MATCHING_TEXT,
+          extractQrPayloads: async () => [VALID_QR],
+        },
+      });
+
+      const resWarnings = await warningService.uploadForTechnician(
+        ORDER_ID,
+        techUserId,
+        'rfc-dup.pdf',
+        VALID_PDF,
+      );
+      expect(resWarnings.status).toBe('PENDING_REVIEW');
+      expect(sender.send).not.toHaveBeenCalled();
+      expect(
+        audits.find((a) => a.action === 'TECHNICIAN_INVOICE_AUTO_SEND_SKIPPED')?.after?.reasons,
+      ).toEqual(expect.arrayContaining(['SAT_DUPLICATE_UUID', 'SAT_RECIPIENT_RFC_MISMATCH']));
+    });
+
+    it('keeps PENDING_REVIEW without sending when adminRecipientEmail is not configured', async () => {
+      const portalPrisma = makePortalPrisma();
+      state.adminRecipientEmail = null;
+      const portalService = new TechnicianInvoiceService(portalPrisma, scheduleService, {
+        drive,
+        sender,
+        satVerifier: makeActiveSatVerifier(),
+        expectedRecipientRfc: 'ITE151016B10',
+        pdfExtractor: {
+          extractText: async () => MATCHING_TEXT,
+          extractQrPayloads: async () => [VALID_QR],
+        },
+      });
+
+      const result = await portalService.uploadForTechnician(
+        ORDER_ID,
+        techUserId,
+        'sin-correo.pdf',
+        VALID_PDF,
+      );
+
+      expect(result.status).toBe('PENDING_REVIEW');
+      expect(result.canUpload).toBe(true);
+      expect(sender.send).not.toHaveBeenCalled();
+      expect(
+        audits.find((a) => a.action === 'TECHNICIAN_INVOICE_AUTO_SEND_SKIPPED')?.after?.reasons,
+      ).toEqual(expect.arrayContaining(['ADMIN_RECIPIENT_EMAIL_NOT_CONFIGURED']));
+    });
+
+    it('resolves gracefully with VALIDATED and FAILED emailStatus when Gmail rejects during auto-send', async () => {
+      const portalPrisma = makePortalPrisma();
+      vi.mocked(sender.send).mockRejectedValueOnce(new Error('Gmail unavailable'));
+      const portalService = new TechnicianInvoiceService(portalPrisma, scheduleService, {
+        drive,
+        sender,
+        satVerifier: makeActiveSatVerifier(),
+        expectedRecipientRfc: 'ITE151016B10',
+        pdfExtractor: {
+          extractText: async () => MATCHING_TEXT,
+          extractQrPayloads: async () => [VALID_QR],
+        },
+      });
+
+      const result = await portalService.uploadForTechnician(
+        ORDER_ID,
+        techUserId,
+        'gmail-down.pdf',
+        VALID_PDF,
+      );
+
+      expect(result.status).toBe('VALIDATED');
+      expect(result.canUpload).toBe(true);
+      const savedInvoice = state.order?.technicianInvoice as unknown as Record<string, unknown>;
+      expect(savedInvoice.emailStatus).toBe('FAILED');
+      expect(savedInvoice.validationStatus).toBe('VALIDATED');
+    });
+
+    it('leaves admin manual upload() in PENDING_REVIEW without auto-sending', async () => {
+      const portalPrisma = makePortalPrisma();
+      const portalService = new TechnicianInvoiceService(portalPrisma, scheduleService, {
+        drive,
+        sender,
+        satVerifier: makeActiveSatVerifier(),
+        expectedRecipientRfc: 'ITE151016B10',
+        pdfExtractor: {
+          extractText: async () => MATCHING_TEXT,
+          extractQrPayloads: async () => [VALID_QR],
+        },
+      });
+
+      const uploaded = await portalService.upload(ORDER_ID, ADMIN_ID, 'admin-ok.pdf', VALID_PDF);
+
+      expect(uploaded.invoice?.validationStatus).toBe('PENDING_REVIEW');
+      expect(uploaded.invoice?.emailStatus).toBe('NOT_SENT');
+      expect(sender.send).not.toHaveBeenCalled();
+    });
+  });
 });

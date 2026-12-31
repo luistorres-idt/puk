@@ -22,4 +22,10 @@ export const orderRoutes: RouteRecordRaw[] = [
     name: 'orders-detail',
     path: '/orders/:id',
   },
+  {
+    component: () => import('./views/TechnicianInvoicesPortalView.vue'),
+    meta: { requiresRole: 'TECHNICIAN' },
+    name: 'my-invoices',
+    path: '/my-invoices',
+  },
 ];

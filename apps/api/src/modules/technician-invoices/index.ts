@@ -16,4 +16,7 @@ export {
   validateTechnicianInvoicePdf,
   type TechnicianInvoiceDrivePort,
 } from './technician-invoice.storage.js';
-export { createTechnicianInvoicesRouter } from './technician-invoices.router.js';
+export {
+  createTechnicianInvoicePortalRouter,
+  createTechnicianInvoicesRouter,
+} from './technician-invoices.router.js';

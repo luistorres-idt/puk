@@ -35,7 +35,7 @@ export interface AdministrationRouterOptions {
 export function createAdministrationRouter(options: AdministrationRouterOptions): Router {
   const router = Router();
   const users =
-    options.usersService ?? new UsersService(options.prisma!, options.minimumPasswordLength ?? 12);
+    options.usersService ?? new UsersService(options.prisma!, options.minimumPasswordLength ?? 8);
   const technicians = options.techniciansService ?? new TechniciansService(options.prisma!);
 
   router.use(options.requireAccess);

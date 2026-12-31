@@ -30,7 +30,7 @@ const validEnvironment = {
   LOG_LEVEL: 'debug',
   MAX_EVIDENCE_BYTES: '10485760',
   MAX_SIGNATURE_BYTES: '1048576',
-  MIN_PASSWORD_LENGTH: '12',
+  MIN_PASSWORD_LENGTH: '8',
   NODE_ENV: 'development',
   OUTBOX_POLL_INTERVAL_MS: '5000',
   PORT: '3000',
@@ -44,6 +44,7 @@ describe('parseEnvironment', () => {
     const environment = parseEnvironment(validEnvironment);
 
     expect(environment.PORT).toBe(3000);
+    expect(environment.MIN_PASSWORD_LENGTH).toBe(8);
     expect(environment.COOKIE_DOMAIN).toBeUndefined();
     expect(environment.GOOGLE_TECHNICIANS_SPREADSHEET_ID).toBe('development-only-technicians');
     expect(environment.TECHNICAL_REPORT_CUTOFF_WEEKDAY).toBe(2);

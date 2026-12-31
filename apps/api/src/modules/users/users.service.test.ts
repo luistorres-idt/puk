@@ -126,4 +126,65 @@ describe('UsersService', () => {
     });
     expect(transaction.user.update).not.toHaveBeenCalled();
   });
+
+  it('rejects linking a technician to a non-TECHNICIAN account', async () => {
+    const transaction = {
+      technician: { findUnique: vi.fn() },
+      user: { findFirst: vi.fn(), create: vi.fn() },
+      auditLog: { create: vi.fn() },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (work: (tx: typeof transaction) => Promise<unknown>) =>
+        work(transaction),
+      ),
+    };
+    const service = new UsersService(prisma as unknown as PrismaClient, 8);
+
+    await expect(
+      service.create('admin-1', {
+        email: 'billing@example.com',
+        name: 'Facturación',
+        password: 'password1',
+        role: 'BILLING',
+        technicianId: '00000000-0000-4000-8000-000000000050',
+      }),
+    ).rejects.toMatchObject({
+      code: 'INVALID_USER_TECHNICIAN_LINK',
+      status: 400,
+    });
+    expect(transaction.user.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects linking a technician that is already assigned to another user', async () => {
+    const transaction = {
+      technician: {
+        findUnique: vi.fn().mockResolvedValue({ id: '00000000-0000-4000-8000-000000000050' }),
+      },
+      user: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'other-user' }),
+        create: vi.fn(),
+      },
+      auditLog: { create: vi.fn() },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (work: (tx: typeof transaction) => Promise<unknown>) =>
+        work(transaction),
+      ),
+    };
+    const service = new UsersService(prisma as unknown as PrismaClient, 8);
+
+    await expect(
+      service.create('admin-1', {
+        email: 'tech@example.com',
+        name: 'Técnico',
+        password: 'password1',
+        role: 'TECHNICIAN',
+        technicianId: '00000000-0000-4000-8000-000000000050',
+      }),
+    ).rejects.toMatchObject({
+      code: 'TECHNICIAN_ALREADY_LINKED',
+      status: 409,
+    });
+    expect(transaction.user.create).not.toHaveBeenCalled();
+  });
 });

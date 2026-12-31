@@ -11,6 +11,7 @@ describe('passwords', () => {
   });
 
   it('enforces the configured minimum length', () => {
-    expect(() => assertPasswordPolicy('short', { minimumLength: 12 })).toThrow();
+    expect(() => assertPasswordPolicy('1234567', { minimumLength: 8 })).toThrow();
+    expect(() => assertPasswordPolicy('12345678', { minimumLength: 8 })).not.toThrow();
   });
 });

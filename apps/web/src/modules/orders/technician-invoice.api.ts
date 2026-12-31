@@ -1,6 +1,8 @@
 import type {
   SendTechnicianInvoiceEmailResult,
   TechnicianInvoiceContext,
+  TechnicianPortalInvoiceOrder,
+  TechnicianPortalInvoicesResponse,
   ValidateTechnicianInvoice,
 } from '@puk/contracts';
 import { api, type ApiResponse } from '@/shared/http/client.js';
@@ -120,5 +122,49 @@ export async function fetchTechnicianInvoicePaymentReceiptUrl(
     url: URL.createObjectURL(blob),
     fileName,
     mimeType,
+  };
+}
+
+export async function fetchMyTechnicianInvoiceOrders(): Promise<TechnicianPortalInvoicesResponse> {
+  const response = await api.get<ApiResponse<TechnicianPortalInvoicesResponse>>(
+    '/technician-invoices/my-orders',
+  );
+  return response.data.data;
+}
+
+export async function uploadMyTechnicianInvoicePdf(
+  orderId: string,
+  file: File,
+): Promise<TechnicianPortalInvoiceOrder> {
+  const response = await api.put<ApiResponse<TechnicianPortalInvoiceOrder>>(
+    `/technician-invoices/my-orders/${orderId}`,
+    file,
+    {
+      headers: {
+        'Content-Type': 'application/pdf',
+        'X-File-Name': encodeURIComponent(file.name),
+      },
+    },
+  );
+  return response.data.data;
+}
+
+export async function fetchMyTechnicianInvoiceFileUrl(
+  orderId: string,
+  fallbackFileName = 'factura.pdf',
+): Promise<{ url: string; fileName: string }> {
+  const response = await api.get<Blob>(`/technician-invoices/my-orders/${orderId}/file`, {
+    responseType: 'blob',
+  });
+  const disposition = String(response.headers['content-disposition'] ?? '');
+  const match = disposition.match(/filename="([^"]+)"/i);
+  const fileName = match?.[1] ?? fallbackFileName;
+  const blob =
+    response.data instanceof Blob
+      ? response.data
+      : new Blob([response.data], { type: 'application/pdf' });
+  return {
+    url: URL.createObjectURL(blob),
+    fileName,
   };
 }

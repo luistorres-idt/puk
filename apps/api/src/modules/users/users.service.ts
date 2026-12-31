@@ -37,6 +37,9 @@ export class UsersService {
     this.checkPassword(input.password);
     const passwordHash = await hashPassword(input.password);
     return this.prisma.$transaction(async (transaction) => {
+      if (input.technicianId) {
+        await this.assertValidTechnicianLink(transaction, input.role, input.technicianId, null);
+      }
       const user = await transaction.user.create({
         data: {
           email: input.email,
@@ -128,6 +131,17 @@ export class UsersService {
           }
         }
 
+        const effectiveRole = input.role ?? existing.role;
+        const effectiveTechnicianId =
+          effectiveRole !== 'TECHNICIAN' && input.technicianId === undefined
+            ? null
+            : input.technicianId !== undefined
+              ? input.technicianId
+              : existing.technicianId;
+        if (effectiveTechnicianId !== null && effectiveTechnicianId !== undefined) {
+          await this.assertValidTechnicianLink(transaction, effectiveRole, effectiveTechnicianId, id);
+        }
+
         const user = await transaction.user.update({
           data: {
             ...(input.active === undefined ? {} : { active: input.active }),
@@ -135,7 +149,9 @@ export class UsersService {
             ...(input.name === undefined ? {} : { name: input.name }),
             ...(passwordHash === undefined ? {} : { passwordHash }),
             ...(input.role === undefined ? {} : { role: input.role }),
-            ...(input.technicianId === undefined ? {} : { technicianId: input.technicianId }),
+            ...(effectiveTechnicianId === existing.technicianId
+              ? {}
+              : { technicianId: effectiveTechnicianId }),
           },
           select: publicUserSelect,
           where: { id },
@@ -160,6 +176,46 @@ export class UsersService {
       },
       { isolationLevel: 'Serializable' },
     );
+  }
+
+  private async assertValidTechnicianLink(
+    transaction: Pick<Prisma.TransactionClient, 'technician' | 'user'>,
+    role: Role,
+    technicianId: string,
+    excludeUserId: string | null,
+  ): Promise<void> {
+    if (role !== 'TECHNICIAN') {
+      throw new AppError(
+        400,
+        'INVALID_USER_TECHNICIAN_LINK',
+        'Solo las cuentas con rol técnico pueden vincularse a un técnico.',
+      );
+    }
+    if (transaction.technician?.findUnique) {
+      const technician = await transaction.technician.findUnique({
+        where: { id: technicianId },
+        select: { id: true },
+      });
+      if (!technician) {
+        throw new AppError(404, 'TECHNICIAN_NOT_FOUND', 'El técnico seleccionado no existe.');
+      }
+    }
+    if (transaction.user?.findFirst) {
+      const existingLink = await transaction.user.findFirst({
+        where: {
+          technicianId,
+          ...(excludeUserId ? { id: { not: excludeUserId } } : {}),
+        },
+        select: { id: true },
+      });
+      if (existingLink) {
+        throw new AppError(
+          409,
+          'TECHNICIAN_ALREADY_LINKED',
+          'Este técnico ya tiene una cuenta vinculada.',
+        );
+      }
+    }
   }
 
   private checkPassword(password: string): void {

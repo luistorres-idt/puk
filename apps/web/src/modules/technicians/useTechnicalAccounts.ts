@@ -1,5 +1,9 @@
 import { computed, ref } from 'vue';
-import type { AdminUserListItem, SharedTechnicianAccessConfig } from '@puk/contracts';
+import {
+  doesTechnicianIssueInvoice,
+  type AdminUserListItem,
+  type SharedTechnicianAccessConfig,
+} from '@puk/contracts';
 import {
   getSharedTechnicianAccess,
   updateSharedTechnicianAccount,
@@ -10,18 +14,33 @@ import {
   updateUser as updateAdminUser,
 } from '@/modules/user-management';
 import { useMessage } from 'naive-ui';
+import { listTechnicians, type Technician } from './api.js';
+
+export const MIN_ACCOUNT_PASSWORD_LENGTH = 8;
+
+const PASSWORD_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+
+function generateReadablePassword(length = 10): string {
+  const randomBytes = new Uint8Array(length);
+  crypto.getRandomValues(randomBytes);
+  return Array.from(randomBytes, (byte) => PASSWORD_ALPHABET[byte % PASSWORD_ALPHABET.length]).join(
+    '',
+  );
+}
 
 export function useTechnicalAccounts() {
   const message = useMessage();
 
   const loadingConfig = ref(true);
   const loadingUsers = ref(true);
+  const loadingTechnicians = ref(true);
   const savingShared = ref(false);
   const error = ref<string | null>(null);
   const configError = ref<string | null>(null);
   const usersError = ref<string | null>(null);
   const config = ref<SharedTechnicianAccessConfig | null>(null);
   const users = ref<AdminUserListItem[]>([]);
+  const technicians = ref<Technician[]>([]);
   const search = ref('');
   const selectedSharedUserId = ref<string | null>(null);
 
@@ -30,6 +49,7 @@ export function useTechnicalAccounts() {
   const newName = ref('');
   const newEmail = ref('');
   const newPassword = ref('');
+  const newTechnicianId = ref<string | null>(null);
   const createError = ref<string | null>(null);
 
   const showPasswordModal = ref(false);
@@ -42,6 +62,7 @@ export function useTechnicalAccounts() {
   const updatingUser = ref(false);
   const editName = ref('');
   const editEmail = ref('');
+  const editTechnicianId = ref<string | null>(null);
   const editError = ref<string | null>(null);
 
   async function loadConfig(): Promise<void> {
@@ -72,19 +93,44 @@ export function useTechnicalAccounts() {
     }
   }
 
+  async function loadTechnicians(): Promise<void> {
+    loadingTechnicians.value = true;
+    try {
+      technicians.value = await listTechnicians();
+    } catch {
+      technicians.value = [];
+    } finally {
+      loadingTechnicians.value = false;
+    }
+  }
+
   async function loadData(): Promise<void> {
     error.value = null;
-    await Promise.all([loadConfig(), loadUsers()]);
+    await Promise.all([loadConfig(), loadUsers(), loadTechnicians()]);
   }
+
+  const techniciansById = computed(() => {
+    const map = new Map<string, Technician>();
+    for (const tech of technicians.value) {
+      map.set(tech.id, tech);
+    }
+    return map;
+  });
 
   const technicianUsers = computed(() => users.value.filter((user) => user.role === 'TECHNICIAN'));
   const filteredTechnicians = computed(() => {
     const query = search.value.trim().toLowerCase();
     if (!query) return technicianUsers.value;
-    return technicianUsers.value.filter(
-      (user) => user.name.toLowerCase().includes(query) || user.email.toLowerCase().includes(query),
-    );
+    return technicianUsers.value.filter((user) => {
+      const linked = user.technicianId ? techniciansById.value.get(user.technicianId) : undefined;
+      return (
+        user.name.toLowerCase().includes(query) ||
+        user.email.toLowerCase().includes(query) ||
+        (linked?.name.toLowerCase().includes(query) ?? false)
+      );
+    });
   });
+
   const sharedCandidates = computed(() =>
     technicianUsers.value.filter((user) => user.active && user.technicianId === null),
   );
@@ -95,6 +141,59 @@ export function useTechnicalAccounts() {
       value: user.id,
     })),
   ]);
+
+  function buildTechnicianOptions(excludeUserId: string | null) {
+    const linkedByOtherUser = new Set(
+      users.value
+        .filter((user) => user.technicianId && user.id !== excludeUserId)
+        .map((user) => user.technicianId as string),
+    );
+    return [
+      ...technicians.value.map((tech) => {
+        const issuesInvoice = doesTechnicianIssueInvoice(tech.invoice);
+        const alreadyLinked = linkedByOtherUser.has(tech.id);
+        const keyPart = tech.externalKey ? ` (${tech.externalKey})` : '';
+        const invoicePart = issuesInvoice ? 'Factura Sí' : 'Sin factura';
+        const linkedPart = alreadyLinked ? ' · ya vinculado' : '';
+        return {
+          label: `${tech.name}${keyPart} · ${invoicePart}${linkedPart}`,
+          value: tech.id,
+          disabled: alreadyLinked,
+        };
+      }),
+    ];
+  }
+
+  const createTechnicianOptions = computed(() => buildTechnicianOptions(null));
+  const editTechnicianOptions = computed(() => buildTechnicianOptions(targetUser.value?.id ?? null));
+
+  function handleSelectNewTechnician(value: string | null): void {
+    newTechnicianId.value = value || null;
+    if (!value) return;
+    const tech = techniciansById.value.get(value);
+    if (!tech) return;
+    if (!newName.value.trim()) newName.value = tech.name;
+    if (!newEmail.value.trim() && tech.email) newEmail.value = tech.email;
+  }
+
+  function handleGenerateCreatePassword(): void {
+    newPassword.value = generateReadablePassword(10);
+  }
+
+  function handleGenerateResetPassword(): void {
+    newPasswordInput.value = generateReadablePassword(10);
+  }
+
+  async function copyCredentials(email: string, password: string): Promise<void> {
+    if (!password) return;
+    const text = email.trim() ? `Correo: ${email.trim()}\nContraseña: ${password}` : password;
+    try {
+      await navigator.clipboard.writeText(text);
+      message.success(email.trim() ? 'Credenciales copiadas.' : 'Contraseña copiada.');
+    } catch {
+      message.warning('No se pudo copiar automáticamente; selecciona y copia el texto.');
+    }
+  }
 
   async function handleSaveSharedAccount(): Promise<void> {
     if (!config.value) return;
@@ -127,6 +226,7 @@ export function useTechnicalAccounts() {
     newName.value = '';
     newEmail.value = '';
     newPassword.value = '';
+    newTechnicianId.value = null;
     createError.value = null;
     showCreateModal.value = true;
   }
@@ -143,8 +243,8 @@ export function useTechnicalAccounts() {
       createError.value = 'Ingresa un correo electrónico válido.';
       return;
     }
-    if (password.length < 12) {
-      createError.value = 'La contraseña debe tener al menos 12 caracteres.';
+    if (password.length < MIN_ACCOUNT_PASSWORD_LENGTH) {
+      createError.value = `La contraseña debe tener al menos ${MIN_ACCOUNT_PASSWORD_LENGTH} caracteres.`;
       return;
     }
     creating.value = true;
@@ -155,7 +255,7 @@ export function useTechnicalAccounts() {
         name,
         password,
         role: 'TECHNICIAN',
-        technicianId: null,
+        technicianId: newTechnicianId.value ?? null,
       });
       message.success(`Cuenta creada para ${created.name}`);
       await loadData();
@@ -178,8 +278,8 @@ export function useTechnicalAccounts() {
 
   async function handleResetPassword(): Promise<void> {
     if (!targetUser.value) return;
-    if (newPasswordInput.value.length < 12) {
-      passwordError.value = 'La nueva contraseña debe tener al menos 12 caracteres.';
+    if (newPasswordInput.value.length < MIN_ACCOUNT_PASSWORD_LENGTH) {
+      passwordError.value = `La nueva contraseña debe tener al menos ${MIN_ACCOUNT_PASSWORD_LENGTH} caracteres.`;
       return;
     }
     updatingPassword.value = true;
@@ -201,6 +301,7 @@ export function useTechnicalAccounts() {
     targetUser.value = user;
     editName.value = user.name;
     editEmail.value = user.email;
+    editTechnicianId.value = user.technicianId ?? null;
     editError.value = null;
     showEditModal.value = true;
   }
@@ -220,7 +321,12 @@ export function useTechnicalAccounts() {
     updatingUser.value = true;
     editError.value = null;
     try {
-      await updateAdminUser(targetUser.value.id, { email, name });
+      const isShared = targetUser.value.id === config.value?.userId;
+      await updateAdminUser(targetUser.value.id, {
+        email,
+        name,
+        ...(isShared ? {} : { technicianId: editTechnicianId.value ?? null }),
+      });
       message.success('Datos actualizados.');
       showEditModal.value = false;
       await loadData();
@@ -247,20 +353,29 @@ export function useTechnicalAccounts() {
 
   return {
     config,
+    copyCredentials,
     createError,
+    createTechnicianOptions,
     creating,
     editEmail,
     editError,
     editName,
+    editTechnicianId,
+    editTechnicianOptions,
     error,
     configError,
     filteredTechnicians,
     handleCreateUser,
+    handleGenerateCreatePassword,
+    handleGenerateResetPassword,
     handleResetPassword,
     handleSaveSharedAccount,
+    handleSelectNewTechnician,
     handleToggleActive,
     handleUpdateUserData,
-    loading: computed(() => loadingConfig.value || loadingUsers.value),
+    loading: computed(
+      () => loadingConfig.value || loadingUsers.value || loadingTechnicians.value,
+    ),
     loadingConfig,
     loadingUsers,
     loadData,
@@ -270,6 +385,7 @@ export function useTechnicalAccounts() {
     newName,
     newPassword,
     newPasswordInput,
+    newTechnicianId,
     openCreateModal,
     openEditModal,
     openPasswordModal,
@@ -282,6 +398,7 @@ export function useTechnicalAccounts() {
     showEditModal,
     showPasswordModal,
     targetUser,
+    techniciansById,
     technicianUsers,
     usersError,
     updatingPassword,

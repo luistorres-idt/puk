@@ -113,6 +113,6 @@ test('admin searches, filters, edits and safely deletes DB equipment without She
 test('technician cannot access equipment administration', async ({ page }) => {
   const requests = await mockInventory(page, 'TECHNICIAN');
   await page.goto('/admin/equipment');
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL(/\/my-invoices$/);
   expect(requests.some((entry) => entry.includes('/inventory/'))).toBe(false);
 });
