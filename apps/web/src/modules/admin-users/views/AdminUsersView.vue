@@ -344,14 +344,14 @@ onMounted(() => {
               show-password-on="click"
               autocomplete="new-password"
             />
-            <span class="text-xs text-slate-500">Mínimo 12 caracteres.</span>
+            <span class="text-xs text-slate-500">Mínimo 8 caracteres.</span>
           </label>
           <div class="flex justify-end gap-2">
             <n-button :disabled="saving" @click="showCreate = false">Cancelar</n-button>
             <n-button
               type="primary"
               :loading="saving"
-              :disabled="!name.trim() || !email.trim() || !password"
+              :disabled="!name.trim() || !email.trim() || password.length < 8"
               @click="createAccount"
             >
               Crear cuenta
@@ -417,14 +417,14 @@ onMounted(() => {
               show-password-on="click"
               autocomplete="new-password"
             />
-            <span class="text-xs text-slate-500">Mínimo 12 caracteres.</span>
+            <span class="text-xs text-slate-500">Mínimo 8 caracteres.</span>
           </label>
           <div class="flex justify-end gap-2">
             <n-button :disabled="saving" @click="showPassword = false">Cancelar</n-button>
             <n-button
               type="primary"
               :loading="saving"
-              :disabled="newPassword.length < 12"
+              :disabled="newPassword.length < 8"
               @click="savePassword"
             >
               Guardar contraseña
