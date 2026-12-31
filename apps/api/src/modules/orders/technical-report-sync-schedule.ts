@@ -6,13 +6,31 @@ import { AppError } from '../../shared/errors.js';
 
 const SCHEDULE_ID = 'technical-report';
 
+export const DEFAULT_NON_INVOICING_PAYOUT_LIMIT = '5000.00';
+export const DEFAULT_INVOICE_REMINDER_TIME = '09:00';
+
 export interface TechnicalReportSyncScheduleConfig {
   adminRecipientEmail?: string | null;
   consolidatedRecipientEmail?: string | null;
   cutoffWeekday: number;
+  discrepancyRecipientEmail?: string | null;
+  invoiceReminderTime?: string;
+  nonInvoicingPayoutEnabledFrom?: Date | string | null;
+  nonInvoicingPayoutLimit?: number | string | null;
   syncTime: string;
   syncWeekday: number;
   timeZone: string;
+}
+
+function parseLimitNumber(value: Prisma.Decimal | number | string | null | undefined): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const decimal = new Prisma.Decimal(value).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  return decimal.toNumber();
+}
+
+function parseEnabledFromDate(value: Date | string | null | undefined): Date | null {
+  if (value === null || value === undefined || value === '') return null;
+  return value instanceof Date ? value : new Date(value);
 }
 
 interface LocalDateTimeParts {
@@ -192,14 +210,39 @@ export class TechnicalReportSyncScheduleService {
           consolidatedRecipientEmail:
             stored.consolidatedRecipientEmail ?? this.defaults.consolidatedRecipientEmail ?? null,
           cutoffWeekday: stored.cutoffWeekday,
+          discrepancyRecipientEmail:
+            stored.discrepancyRecipientEmail ?? this.defaults.discrepancyRecipientEmail ?? null,
+          invoiceReminderTime:
+            stored.invoiceReminderTime ??
+            this.defaults.invoiceReminderTime ??
+            DEFAULT_INVOICE_REMINDER_TIME,
+          nonInvoicingPayoutEnabledFrom: stored.nonInvoicingPayoutEnabledFrom ?? null,
+          nonInvoicingPayoutLimit:
+            stored.nonInvoicingPayoutLimit !== null && stored.nonInvoicingPayoutLimit !== undefined
+              ? parseLimitNumber(stored.nonInvoicingPayoutLimit)
+              : null,
           syncTime: stored.syncTime,
           syncWeekday: stored.syncWeekday,
           timeZone: stored.timeZone,
         }
-      : this.defaults;
+      : {
+          ...this.defaults,
+          discrepancyRecipientEmail: this.defaults.discrepancyRecipientEmail ?? null,
+          invoiceReminderTime: this.defaults.invoiceReminderTime ?? DEFAULT_INVOICE_REMINDER_TIME,
+          nonInvoicingPayoutEnabledFrom: parseEnabledFromDate(
+            this.defaults.nonInvoicingPayoutEnabledFrom,
+          ),
+          nonInvoicingPayoutLimit:
+            this.defaults.nonInvoicingPayoutLimit === undefined
+              ? parseLimitNumber(DEFAULT_NON_INVOICING_PAYOUT_LIMIT)
+              : parseLimitNumber(this.defaults.nonInvoicingPayoutLimit),
+        };
     assertValidTimeZone(config.timeZone);
+    const enabledFromDate = parseEnabledFromDate(config.nonInvoicingPayoutEnabledFrom);
     return {
       ...config,
+      nonInvoicingPayoutEnabledFrom: enabledFromDate ? enabledFromDate.toISOString() : null,
+      nonInvoicingPayoutLimit: parseLimitNumber(config.nonInvoicingPayoutLimit),
       nextSyncAt: calculateTechnicalReportSyncAt(reference, config),
       updatedAt: stored?.updatedAt ?? null,
     };
@@ -247,10 +290,53 @@ export class TechnicalReportSyncScheduleService {
       const before = await tx.technicalReportSyncSchedule.findUnique({
         where: { id: SCHEDULE_ID },
       });
+      const nextLimit =
+        input.nonInvoicingPayoutLimit === undefined
+          ? before
+            ? before.nonInvoicingPayoutLimit
+            : this.defaults.nonInvoicingPayoutLimit === undefined
+              ? new Prisma.Decimal(DEFAULT_NON_INVOICING_PAYOUT_LIMIT)
+              : this.defaults.nonInvoicingPayoutLimit === null
+                ? null
+                : new Prisma.Decimal(this.defaults.nonInvoicingPayoutLimit).toDecimalPlaces(
+                    2,
+                    Prisma.Decimal.ROUND_HALF_UP,
+                  )
+          : input.nonInvoicingPayoutLimit === null
+            ? null
+            : new Prisma.Decimal(input.nonInvoicingPayoutLimit).toDecimalPlaces(
+                2,
+                Prisma.Decimal.ROUND_HALF_UP,
+              );
+      const nextEnabledFrom =
+        input.nonInvoicingPayoutEnabledFrom === undefined
+          ? before
+            ? before.nonInvoicingPayoutEnabledFrom
+            : parseEnabledFromDate(this.defaults.nonInvoicingPayoutEnabledFrom)
+          : parseEnabledFromDate(input.nonInvoicingPayoutEnabledFrom);
+      const nextDiscrepancyEmail =
+        input.discrepancyRecipientEmail === undefined
+          ? before
+            ? before.discrepancyRecipientEmail
+            : (this.defaults.discrepancyRecipientEmail ?? null)
+          : input.discrepancyRecipientEmail;
+      const nextReminderTime =
+        input.invoiceReminderTime ??
+        before?.invoiceReminderTime ??
+        this.defaults.invoiceReminderTime ??
+        DEFAULT_INVOICE_REMINDER_TIME;
+
+      const persistedData = {
+        ...normalizedInput,
+        discrepancyRecipientEmail: nextDiscrepancyEmail,
+        invoiceReminderTime: nextReminderTime,
+        nonInvoicingPayoutLimit: nextLimit,
+        nonInvoicingPayoutEnabledFrom: nextEnabledFrom,
+      };
       const updated = await tx.technicalReportSyncSchedule.upsert({
         where: { id: SCHEDULE_ID },
-        create: { id: SCHEDULE_ID, ...normalizedInput },
-        update: normalizedInput,
+        create: { id: SCHEDULE_ID, ...persistedData },
+        update: persistedData,
       });
       const pending = await tx.sheetSyncOperation.findMany({
         where: {

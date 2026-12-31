@@ -656,6 +656,27 @@ describe('ExecutionService', () => {
     expect(result.status).toBe(OrderStatus.FAILED_APPOINTMENT);
   });
 
+  it('rejects requireCorrection with 409 when technician invoice has already been sent', async () => {
+    mockPrisma.order.findUnique.mockResolvedValue({
+      id: 'order-1',
+      folio: 'OS-001',
+      status: OrderStatus.COMPLETED,
+      serviceType: 'INSTALLATION',
+      technicianId: 'tech-1',
+      technician: { id: 'tech-1', name: 'Tecnico Demo', installationRate: '500.00' },
+      technicianInvoice: { id: 'inv-1', emailStatus: 'SENT' },
+      units: [],
+    });
+
+    await expect(
+      service.requireCorrection('admin-1', 'order-1', { notes: 'Reabrir orden' }),
+    ).rejects.toMatchObject({
+      code: 'ORDER_PRICING_LOCKED_BY_SENT_INVOICE',
+      status: 409,
+    });
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+  });
+
   describe('technician isolation and access restrictions', () => {
     it('blocks a technician from starting an order assigned to another technician', async () => {
       mockPrisma.order.findUnique.mockResolvedValue({

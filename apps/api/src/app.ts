@@ -37,6 +37,14 @@ import {
   type ReportEmailService,
 } from './modules/reports/index.js';
 import {
+  createTechnicianInvoicesRouter,
+  type TechnicianInvoiceService,
+} from './modules/technician-invoices/index.js';
+import {
+  createNonInvoicingPayoutsRouter,
+  type NonInvoicingPayoutService,
+} from './modules/non-invoicing-payouts/index.js';
+import {
   createSharedTechnicianAccessRouter,
   type SharedTechnicianAccessService,
 } from './modules/shared-technician-access/index.js';
@@ -59,6 +67,8 @@ export interface AppOptions {
   executionService?: ExecutionService;
   reportsService?: ReportsService;
   reportEmailService?: ReportEmailService;
+  technicianInvoiceService?: TechnicianInvoiceService;
+  nonInvoicingPayoutService?: NonInvoicingPayoutService;
   sharedTechnicianAccessService?: SharedTechnicianAccessService;
   dependencyCheck?: () => Promise<boolean>;
   trustProxy?: boolean;
@@ -170,6 +180,24 @@ export function createApp(options: AppOptions = {}): Express {
         createReportsRouter({
           reportsService: options.reportsService,
           ...(options.reportEmailService ? { reportEmailService: options.reportEmailService } : {}),
+          requireAccess,
+        }),
+      );
+    }
+    if (options.technicianInvoiceService !== undefined) {
+      app.use(
+        '/api/v1/orders',
+        createTechnicianInvoicesRouter({
+          technicianInvoiceService: options.technicianInvoiceService,
+          requireAccess,
+        }),
+      );
+    }
+    if (options.nonInvoicingPayoutService !== undefined) {
+      app.use(
+        '/api/v1/non-invoicing-payouts',
+        createNonInvoicingPayoutsRouter({
+          nonInvoicingPayoutService: options.nonInvoicingPayoutService,
           requireAccess,
         }),
       );

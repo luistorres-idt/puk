@@ -78,9 +78,20 @@ select {
     background-color: #334155;
   }
 
-  :root[data-theme='dark'] .bg-white,
-  :root[data-theme='dark'] .bg-slate-200 {
+  :root[data-theme='dark'] .bg-white {
     background-color: #1e293b;
+  }
+
+  :root[data-theme='dark'] .bg-slate-200 {
+    background-color: #334155;
+  }
+
+  :root[data-theme='dark'] .bg-slate-300 {
+    background-color: #64748b;
+  }
+
+  :root[data-theme='dark'] .bg-blue-500 {
+    background-color: #60a5fa;
   }
 
   :root[data-theme='dark'] .bg-white\/95 {

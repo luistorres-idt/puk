@@ -112,6 +112,49 @@ enum ReportStatus {
   FAILED
 }
 
+enum TechnicianInvoiceExtractionStatus {
+  EXTRACTED
+  PARTIAL
+  UNREADABLE
+}
+
+enum TechnicianInvoiceValidationStatus {
+  PENDING_REVIEW
+  VALIDATED
+  MISMATCH
+}
+
+enum TechnicianInvoiceEmailStatus {
+  NOT_SENT
+  SENT
+  FAILED
+}
+
+enum TechnicianInvoicePaymentStatus {
+  PENDING_PAYMENT
+  PAID
+}
+
+enum TechnicianInvoiceSatStatus {
+  VERIFIED_ACTIVE
+  CANCELLED
+  NOT_FOUND
+  NO_QR_DATA
+  UNAVAILABLE
+}
+
+enum NonInvoicingPayoutTriggerType {
+  THRESHOLD_LIMIT
+  CUTOFF_SCHEDULE
+  MANUAL
+}
+
+enum NonInvoicingPayoutEmailStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
 model User {
   id                         String                  @id @default(uuid()) @db.Uuid
   email                      String                  @unique
@@ -137,6 +180,11 @@ model User {
   sharedTechnicianAccess     SharedTechnicianAccess?
   createdInvoices            Invoice[]               @relation("InvoiceCreator")
   recordedInvoicePayments    InvoicePayment[]        @relation("InvoicePaymentRecorder")
+  uploadedTechnicianInvoices         TechnicianInvoice[]     @relation("TechnicianInvoiceUploader")
+  validatedTechnicianInvoices        TechnicianInvoice[]     @relation("TechnicianInvoiceValidator")
+  sentTechnicianInvoices             TechnicianInvoice[]       @relation("TechnicianInvoiceSender")
+  uploadedPaymentReceipts            TechnicianInvoice[]       @relation("TechnicianInvoicePaymentReceiptUploader")
+  triggeredNonInvoicingPayoutBatches NonInvoicingPayoutBatch[] @relation("NonInvoicingPayoutBatchTrigger")
 
   @@index([role, active])
 }
@@ -152,25 +200,28 @@ model Technician {
   address               String?
   city                  String?
   state                 String?
-  invoice               String?
-  taxData               String?
-  taxAddress            String?
-  departureCost         Decimal? @db.Decimal(10, 2)
-  replacementRate       Decimal? @db.Decimal(10, 2)
-  installationRate      Decimal? @db.Decimal(10, 2)
-  reviewRate            Decimal? @db.Decimal(10, 2)
-  uninstallationRate    Decimal? @db.Decimal(10, 2)
-  failedAppointmentRate Decimal? @db.Decimal(10, 2)
-  fuelSensorRate        Decimal? @db.Decimal(10, 2)
-  notes                 String?
-  active                Boolean  @default(true)
-  createdAt             DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt             DateTime @updatedAt @db.Timestamptz(3)
-  user                  User?
-  orders                Order[]
+  invoice                String?
+  issuesInvoice          Boolean                      @default(false)
+  taxData                String?
+  taxAddress             String?
+  departureCost          Decimal?                     @db.Decimal(10, 2)
+  replacementRate        Decimal?                     @db.Decimal(10, 2)
+  installationRate       Decimal?                     @db.Decimal(10, 2)
+  reviewRate             Decimal?                     @db.Decimal(10, 2)
+  uninstallationRate     Decimal?                     @db.Decimal(10, 2)
+  failedAppointmentRate  Decimal?                     @db.Decimal(10, 2)
+  fuelSensorRate         Decimal?                     @db.Decimal(10, 2)
+  notes                  String?
+  active                 Boolean                      @default(true)
+  createdAt              DateTime                     @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime                     @updatedAt @db.Timestamptz(3)
+  user                   User?
+  orders                 Order[]
+  nonInvoicingPayoutItems NonInvoicingPayoutBatchItem[]
 
   @@index([active, name])
   @@index([externalKey])
+  @@index([issuesInvoice])
 }
 
 model Order {
@@ -189,6 +240,9 @@ model Order {
   pricingDepartureCost              Decimal?                     @db.Decimal(10, 2)
   pricingTravelExpenses             Decimal?                     @db.Decimal(10, 2)
   pricingTotal                      Decimal?                     @db.Decimal(10, 2)
+  pricingIvaRate                    Decimal?                     @default(0.1600) @db.Decimal(5, 4)
+  pricingIvaAmount                  Decimal?                     @db.Decimal(10, 2)
+  pricingTotalWithIva               Decimal?                     @db.Decimal(10, 2)
   dhlShippingCost                   Decimal?                     @db.Decimal(10, 2)
   pricingCurrency                   String?                      @default("MXN")
   pricingSnapshotAt                 DateTime?                    @db.Timestamptz(3)
@@ -228,6 +282,8 @@ model Order {
   syncOperations                    SheetSyncOperation[]
   reports                           ServiceOrderReport[]
   sharedTechnicianAccess            SharedTechnicianAccess?
+  technicianInvoice                 TechnicianInvoice?
+  nonInvoicingPayoutItem            NonInvoicingPayoutBatchItem?
 
   @@index([technicianId, status, scheduledAt])
   @@index([clientSheetId, createdAt])
@@ -539,10 +595,14 @@ model TechnicalReportSyncSchedule {
   syncTime            String   @default("17:00")
   cutoffWeekday       Int      @default(2)
   timeZone            String   @default("America/Hermosillo")
-  adminRecipientEmail        String?
-  consolidatedRecipientEmail String?
-  createdAt                  DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt           DateTime @updatedAt @db.Timestamptz(3)
+  adminRecipientEmail           String?
+  consolidatedRecipientEmail    String?
+  discrepancyRecipientEmail     String?
+  invoiceReminderTime           String    @default("09:00")
+  nonInvoicingPayoutLimit       Decimal?  @default(5000.00) @db.Decimal(10, 2)
+  nonInvoicingPayoutEnabledFrom DateTime? @db.Timestamptz(3)
+  createdAt                     DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt                     DateTime  @updatedAt @db.Timestamptz(3)
 }
 
 model Client {
@@ -620,4 +680,125 @@ model InvoicePayment {
 
   @@index([invoiceId, paidAt])
   @@index([recordedById])
+}
+
+model TechnicianInvoice {
+  id                     String                            @id @default(uuid()) @db.Uuid
+  orderId                String                            @unique @db.Uuid
+  fileName               String
+  objectKey              String                            @unique
+  mimeType               String                            @default("application/pdf")
+  sizeBytes              Int
+  checksum               String
+  extractionStatus       TechnicianInvoiceExtractionStatus
+  extractedSubtotal      Decimal?                          @db.Decimal(10, 2)
+  extractedIva           Decimal?                          @db.Decimal(10, 2)
+  extractedTotal         Decimal?                          @db.Decimal(10, 2)
+  extractedFolio         String?
+  invoiceFolio           String?
+  confirmedSubtotal      Decimal?                          @db.Decimal(10, 2)
+  confirmedIva           Decimal?                          @db.Decimal(10, 2)
+  confirmedTotal         Decimal?                          @db.Decimal(10, 2)
+  expectedPricingVersion Int?
+  expectedSubtotal       Decimal?                          @db.Decimal(10, 2)
+  expectedIva            Decimal?                          @db.Decimal(10, 2)
+  expectedTotal          Decimal?                          @db.Decimal(10, 2)
+  validationStatus       TechnicianInvoiceValidationStatus @default(PENDING_REVIEW)
+  validationNotes        String?
+  validatedById          String?                           @db.Uuid
+  validatedAt            DateTime?                         @db.Timestamptz(3)
+  emailStatus            TechnicianInvoiceEmailStatus      @default(NOT_SENT)
+  sentToEmail            String?
+  sentAt                 DateTime?                         @db.Timestamptz(3)
+  sentById               String?                           @db.Uuid
+  lastMessageId                String?
+  paymentStatus                TechnicianInvoicePaymentStatus    @default(PENDING_PAYMENT)
+  paymentReceiptFileName       String?
+  paymentReceiptObjectKey      String?                           @unique
+  paymentReceiptMimeType       String?
+  paymentReceiptSizeBytes      Int?
+  paymentReceiptChecksum       String?
+  paymentReceiptNotes          String?
+  paymentReceiptUploadedById   String?                           @db.Uuid
+  paymentReceiptUploadedAt     DateTime?                         @db.Timestamptz(3)
+  reminderCount                Int                               @default(0)
+  lastReminderSentAt           DateTime?                         @db.Timestamptz(3)
+  lastReminderDateKey          String?
+  lastReminderAttemptAt        DateTime?                         @db.Timestamptz(3)
+  discrepancyAlertSentAt       DateTime?                         @db.Timestamptz(3)
+  discrepancyAlertRecipient    String?
+  satUuid                      String?
+  satIssuerRfc           String?
+  satRecipientRfc        String?
+  satTotal               Decimal?                          @db.Decimal(10, 2)
+  satVerificationStatus  TechnicianInvoiceSatStatus        @default(NO_QR_DATA)
+  satStatusCode          String?
+  satEstado              String?
+  satEsCancelable        String?
+  satEstatusCancelacion  String?
+  satValidacionEfos      String?
+  satCheckedAt           DateTime?                         @db.Timestamptz(3)
+  uploadedById           String                            @db.Uuid
+  createdAt              DateTime                          @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime                          @updatedAt @db.Timestamptz(3)
+  order                  Order                             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  uploadedBy             User                              @relation("TechnicianInvoiceUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  validatedBy            User?                             @relation("TechnicianInvoiceValidator", fields: [validatedById], references: [id], onDelete: SetNull)
+  sentBy                   User?                             @relation("TechnicianInvoiceSender", fields: [sentById], references: [id], onDelete: SetNull)
+  paymentReceiptUploadedBy User?                             @relation("TechnicianInvoicePaymentReceiptUploader", fields: [paymentReceiptUploadedById], references: [id], onDelete: SetNull)
+
+  @@index([validationStatus, emailStatus])
+  @@index([emailStatus, paymentStatus])
+  @@index([satUuid])
+  @@index([uploadedById])
+  @@index([validatedById])
+  @@index([sentById])
+  @@index([paymentReceiptUploadedById])
+}
+
+model NonInvoicingPayoutBatch {
+  id                     String                        @id @default(uuid()) @db.Uuid
+  batchCode              String                        @unique
+  triggerType            NonInvoicingPayoutTriggerType
+  cutoffKey              String?                       @unique
+  cutoffWindowEnd        DateTime?                     @db.Timestamptz(3)
+  thresholdLimitSnapshot Decimal?                      @db.Decimal(10, 2)
+  totalAmount            Decimal                       @db.Decimal(10, 2)
+  ordersCount            Int
+  techniciansCount       Int
+  emailStatus            NonInvoicingPayoutEmailStatus @default(PENDING)
+  recipientEmail         String
+  sentAt                 DateTime?                     @db.Timestamptz(3)
+  lastMessageId          String?
+  lastErrorMessage       String?
+  triggeredById          String?                       @db.Uuid
+  createdAt              DateTime                      @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime                      @updatedAt @db.Timestamptz(3)
+  triggeredBy            User?                         @relation("NonInvoicingPayoutBatchTrigger", fields: [triggeredById], references: [id], onDelete: SetNull)
+  items                  NonInvoicingPayoutBatchItem[]
+
+  @@index([emailStatus, createdAt])
+  @@index([triggerType, createdAt])
+}
+
+model NonInvoicingPayoutBatchItem {
+  id                          String                  @id @default(uuid()) @db.Uuid
+  batchId                     String                  @db.Uuid
+  orderId                     String                  @unique @db.Uuid
+  orderFolioSnapshot          String
+  technicianId                String                  @db.Uuid
+  technicianNameSnapshot      String
+  technicianInvoiceSnapshot   String?
+  clientNameSnapshot          String
+  serviceTypeSnapshot         OrderServiceType
+  orderCompletedAtSnapshot    DateTime?               @db.Timestamptz(3)
+  orderPricingVersionSnapshot Int
+  amountSnapshot              Decimal                 @db.Decimal(10, 2)
+  createdAt                   DateTime                @default(now()) @db.Timestamptz(3)
+  batch                       NonInvoicingPayoutBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  order                       Order                   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  technician                  Technician              @relation(fields: [technicianId], references: [id], onDelete: Restrict)
+
+  @@index([batchId])
+  @@index([technicianId])
 }

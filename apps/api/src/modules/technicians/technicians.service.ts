@@ -1,3 +1,4 @@
+import { doesTechnicianIssueInvoice } from '@puk/contracts';
 import { Prisma, type PrismaClient } from '../../generated/prisma/client.js';
 import type { SheetsPort } from '../../integrations/ports.js';
 import { AppError } from '../../shared/errors.js';
@@ -73,7 +74,11 @@ export class TechniciansService {
     return this.prisma.$transaction(async (transaction) => {
       const data = cleanData({ ...input, externalKey }) as Prisma.TechnicianCreateInput;
       const technician = await transaction.technician.create({
-        data: { ...data, name: input.name },
+        data: {
+          ...data,
+          issuesInvoice: doesTechnicianIssueInvoice(input.invoice),
+          name: input.name,
+        },
       });
       await transaction.auditLog.create({
         data: {
@@ -94,8 +99,12 @@ export class TechniciansService {
       throw new AppError(404, 'TECHNICIAN_NOT_FOUND', 'The technician was not found.');
     }
     return this.prisma.$transaction(async (transaction) => {
+      const updateData = cleanData(input);
+      if (input.invoice !== undefined) {
+        updateData.issuesInvoice = doesTechnicianIssueInvoice(input.invoice);
+      }
       const technician = await transaction.technician.update({
-        data: cleanData(input),
+        data: updateData,
         where: { id },
       });
       await transaction.auditLog.create({
@@ -137,6 +146,7 @@ export class TechniciansService {
           city: t.city,
           state: t.state,
           invoice: t.invoice,
+          issuesInvoice: doesTechnicianIssueInvoice(t.invoice),
           taxData: t.taxData,
           taxAddress: t.taxAddress,
           departureCost: toDecimal(t.departureCost),

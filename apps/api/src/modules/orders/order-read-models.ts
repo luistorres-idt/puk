@@ -86,6 +86,8 @@ export const administrationOrderSelect = {
     select: {
       id: true,
       name: true,
+      invoice: true,
+      issuesInvoice: true,
       installationRate: true,
       reviewRate: true,
       uninstallationRate: true,
@@ -111,8 +113,28 @@ export const administrationOrderSelect = {
   pricingBaseCost: true,
   pricingTravelExpenses: true,
   pricingTotal: true,
+  pricingIvaRate: true,
+  pricingIvaAmount: true,
+  pricingTotalWithIva: true,
   pricingBreakdown: true,
   pricingOverrides: true,
+  technicianInvoice: {
+    select: {
+      id: true,
+      validationStatus: true,
+      emailStatus: true,
+    },
+  },
+  nonInvoicingPayoutItem: {
+    select: {
+      batch: {
+        select: {
+          batchCode: true,
+          emailStatus: true,
+        },
+      },
+    },
+  },
 } satisfies Prisma.OrderSelect;
 
 type ExecutionOrderRecord = Prisma.OrderGetPayload<{ select: typeof executionOrderSelect }>;
@@ -248,6 +270,8 @@ export function mapAdministrationOrder(
       ? {
           id: order.technician.id,
           name: order.technician.name,
+          invoice: order.technician.invoice ?? null,
+          issuesInvoice: order.technician.issuesInvoice,
           installationRate: order.technician.installationRate?.toString() ?? null,
           reviewRate: order.technician.reviewRate?.toString() ?? null,
           uninstallationRate: order.technician.uninstallationRate?.toString() ?? null,
@@ -261,6 +285,11 @@ export function mapAdministrationOrder(
     pricingBaseCost: order.pricingBaseCost?.toString() ?? null,
     pricingTravelExpenses: order.pricingTravelExpenses?.toString() ?? null,
     pricingTotal: order.pricingTotal?.toString() ?? null,
+    pricingIvaAmount: order.pricingIvaAmount?.toString() ?? null,
+    pricingTotalWithIva: order.pricingTotalWithIva?.toString() ?? null,
+    technicianInvoiceSent: order.technicianInvoice?.emailStatus === 'SENT',
+    nonInvoicingPayoutLocked: Boolean(order.nonInvoicingPayoutItem),
+    nonInvoicingPayoutBatchCode: order.nonInvoicingPayoutItem?.batch.batchCode ?? null,
     pricingBreakdown: order.pricingBreakdown
       ? v.parse(PricingBreakdownSchema, order.pricingBreakdown)
       : null,

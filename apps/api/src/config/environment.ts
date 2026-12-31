@@ -70,6 +70,8 @@ export const EnvironmentSchema = v.object({
   NODE_ENV: v.picklist(['development', 'test', 'production']),
   OUTBOX_POLL_INTERVAL_MS: integerFromString(100, 300_000),
   PORT: integerFromString(1, 65_535),
+  SAT_EXPECTED_RECIPIENT_RFC: optionalString,
+  SAT_VERIFY_TIMEOUT_MS: v.optional(integerFromString(500, 30_000), '6000'),
   SHEETS_RETRY_LIMIT: integerFromString(0, 10),
   SHEETS_TIMEOUT_MS: integerFromString(100, 120_000),
   TECHNICAL_REPORT_CUTOFF_WEEKDAY: v.optional(integerFromString(0, 6), '2'),

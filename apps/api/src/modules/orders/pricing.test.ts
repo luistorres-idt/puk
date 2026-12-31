@@ -82,20 +82,23 @@ describe('Pricing Calculation Module', () => {
   });
 
   describe('calculateOrderPricing', () => {
-    it('accepts the Decimal(10,2) maximum and rejects calculated totals beyond it', () => {
+    it('accepts the Decimal(10,2) maximum including 16% IVA and rejects calculated totals beyond it', () => {
       const atLimit = calculatePersistableOrderPricing({
-        technician: { ...mockTech, installationRate: '99999999.99' },
+        technician: { ...mockTech, installationRate: '86206896.54' },
         serviceType: 'INSTALLATION',
         equipmentCount: 1,
         isHomeService: false,
       });
-      expect(atLimit.total.toFixed(2)).toBe('99999999.99');
+      expect(atLimit.total.toFixed(2)).toBe('86206896.54');
+      expect(atLimit.ivaRate.toFixed(4)).toBe('0.1600');
+      expect(atLimit.ivaAmount.toFixed(2)).toBe('13793103.45');
+      expect(atLimit.totalWithIva.toFixed(2)).toBe('99999999.99');
 
       expect(() =>
         calculatePersistableOrderPricing({
           technician: { ...mockTech, installationRate: '99999999.99' },
           serviceType: 'INSTALLATION',
-          equipmentCount: 2,
+          equipmentCount: 1,
           isHomeService: false,
         }),
       ).toThrowError(expect.objectContaining({ code: 'PRICING_AMOUNT_OUT_OF_RANGE', status: 400 }));
@@ -116,6 +119,9 @@ describe('Pricing Calculation Module', () => {
       expect(pricing.departureCost.toString()).toBe('350');
       expect(pricing.travelExpenses.toString()).toBe('0');
       expect(pricing.total.toString()).toBe('2100');
+      expect(pricing.ivaRate.toFixed(4)).toBe('0.1600');
+      expect(pricing.ivaAmount.toFixed(2)).toBe('336.00');
+      expect(pricing.totalWithIva.toFixed(2)).toBe('2436.00');
       expect(pricing.currency).toBe('MXN');
     });
 

@@ -2,12 +2,13 @@
 import { computed, reactive, ref, watch } from 'vue';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query';
 import { refDebounced } from '@vueuse/core';
-import { NAlert, NButton, NCard, NEmpty, NInput, NSelect, NSpin, NTag, useMessage } from 'naive-ui';
+import { NAlert, NButton, NCard, NEmpty, NInput, NSelect, NSpin, useMessage } from 'naive-ui';
 import type { SyncStatus, UpdateTechnicalReportSyncSchedule } from '@puk/contracts';
 
 import AppLayout from '@/shared/layouts/AppLayout.vue';
 import { extractApiErrorMessage } from '@/shared/http/client.js';
 import SyncScheduleDrawerLayout from '../components/SyncScheduleDrawerLayout.vue';
+import NonInvoicingPayoutPanel from '../components/NonInvoicingPayoutPanel.vue';
 import {
   dispatchTechnicianReports,
   fetchSyncOperations,
@@ -33,11 +34,19 @@ const scheduleForm = reactive<
   UpdateTechnicalReportSyncSchedule & {
     adminRecipientEmail: string | null;
     consolidatedRecipientEmail: string | null;
+    discrepancyRecipientEmail: string | null;
+    invoiceReminderTime: string;
+    nonInvoicingPayoutLimit: number | null;
+    nonInvoicingPayoutEnabledFrom: string | null;
   }
 >({
   adminRecipientEmail: null,
   consolidatedRecipientEmail: null,
   cutoffWeekday: 2,
+  discrepancyRecipientEmail: null,
+  invoiceReminderTime: '09:00',
+  nonInvoicingPayoutEnabledFrom: null,
+  nonInvoicingPayoutLimit: 5000,
   syncTime: '17:00',
   syncWeekday: 3,
   timeZone: 'America/Hermosillo',
@@ -94,6 +103,11 @@ watch(
       adminRecipientEmail: schedule.adminRecipientEmail ?? null,
       consolidatedRecipientEmail: schedule.consolidatedRecipientEmail ?? null,
       cutoffWeekday: schedule.cutoffWeekday,
+      discrepancyRecipientEmail: schedule.discrepancyRecipientEmail ?? null,
+      invoiceReminderTime: schedule.invoiceReminderTime ?? '09:00',
+      nonInvoicingPayoutEnabledFrom: schedule.nonInvoicingPayoutEnabledFrom ?? null,
+      nonInvoicingPayoutLimit:
+        schedule.nonInvoicingPayoutLimit === undefined ? 5000 : schedule.nonInvoicingPayoutLimit,
       syncTime: schedule.syncTime,
       syncWeekday: schedule.syncWeekday,
       timeZone: schedule.timeZone,
@@ -117,6 +131,8 @@ const saveSchedule = useMutation({
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['sync-schedule'] }),
       queryClient.invalidateQueries({ queryKey: ['sync-operations'] }),
+      queryClient.invalidateQueries({ queryKey: ['non-invoicing-payout-summary'] }),
+      queryClient.invalidateQueries({ queryKey: ['non-invoicing-payout-batches'] }),
     ]);
     message.success('Horario de sincronización actualizado.');
   },
@@ -147,10 +163,11 @@ const dispatchReports = useMutation({
       }
     } else if (data.status === 'SUCCESS') {
       const recipients = [data.recipient, data.consolidatedRecipient].filter(Boolean).join(', ');
+      const countLabel = data.sentCount === 1 ? '1 reporte' : `${data.sentCount} reportes`;
       message.success(
         recipients
-          ? `Se enviaron ${data.sentCount} reporte(s) por correo a ${recipients}.`
-          : `Se enviaron ${data.sentCount} reporte(s) por correo.`,
+          ? `Se enviaron ${countLabel} por correo a ${recipients}.`
+          : `Se enviaron ${countLabel} por correo.`,
       );
     } else {
       message.warning(`Enviados: ${data.sentCount}, fallidos: ${data.failedCount}.`);
@@ -198,18 +215,18 @@ const summaryCards = computed(() => [
 
 function statusLabel(status: SyncStatus, nextAttemptAt: string | null): string {
   if (status === 'PENDING')
-    return nextAttemptAt && new Date(nextAttemptAt) > new Date() ? 'PROGRAMADA' : 'PENDIENTE';
-  if (status === 'SUPERSEDED') return 'SUSTITUIDA';
-  if (status === 'SYNCED') return 'SINCRONIZADA';
-  if (status === 'FAILED') return 'FALLIDA';
-  return 'PROCESANDO';
+    return nextAttemptAt && new Date(nextAttemptAt) > new Date() ? 'Programada' : 'Pendiente';
+  if (status === 'SUPERSEDED') return 'Sustituida';
+  if (status === 'SYNCED') return 'Sincronizada';
+  if (status === 'FAILED') return 'Fallida';
+  return 'Procesando';
 }
-function statusType(status: SyncStatus): 'success' | 'error' | 'warning' | 'info' | 'default' {
-  if (status === 'SYNCED') return 'success';
-  if (status === 'FAILED') return 'error';
-  if (status === 'PROCESSING') return 'info';
-  if (status === 'SUPERSEDED') return 'default';
-  return 'warning';
+function statusIndicatorStyle(status: SyncStatus): { dot: string | null; text: string } {
+  if (status === 'SYNCED') return { dot: null, text: 'text-emerald-700' };
+  if (status === 'FAILED') return { dot: 'bg-red-500', text: 'text-red-700 font-medium' };
+  if (status === 'PROCESSING') return { dot: 'bg-blue-500', text: 'text-blue-700 font-medium' };
+  if (status === 'SUPERSEDED') return { dot: null, text: 'text-slate-400' };
+  return { dot: 'bg-amber-500', text: 'text-amber-700 font-medium' };
 }
 function formatDate(value: string | null | undefined): string {
   if (!value) return '—';
@@ -239,9 +256,11 @@ function formatDate(value: string | null | undefined): string {
         :is-pending="scheduleQuery.isPending.value"
         :is-saving="saveSchedule.isPending.value"
         :is-dispatching="dispatchReports.isPending.value"
-        @save="(payload) => saveSchedule.mutate(payload)"
+        :save-schedule="(payload) => saveSchedule.mutateAsync(payload)"
         @dispatch="dispatchReports.mutate()"
       />
+
+      <non-invoicing-payout-panel :time-zone="schedule?.timeZone" />
 
       <div data-tour="sync-summary" class="grid grid-cols-2 gap-3 md:grid-cols-4">
         <n-card v-for="card in summaryCards" :key="card.label" size="small"
@@ -250,7 +269,7 @@ function formatDate(value: string | null | undefined): string {
         >
       </div>
 
-      <n-card class="shadow-sm">
+      <n-card>
         <div data-tour="sync-filters" class="mb-4 grid gap-3 md:grid-cols-3">
           <n-input
             v-model:value="searchInput"
@@ -319,9 +338,18 @@ function formatDate(value: string | null | undefined): string {
                   }}
                 </td>
                 <td class="p-3">
-                  <n-tag size="small" :type="statusType(operation.status)">{{
-                    statusLabel(operation.status, operation.nextAttemptAt)
-                  }}</n-tag>
+                  <span
+                    class="inline-flex items-center gap-1.5 text-xs"
+                    :class="statusIndicatorStyle(operation.status).text"
+                  >
+                    <span
+                      v-if="statusIndicatorStyle(operation.status).dot"
+                      class="h-1.5 w-1.5 rounded-full shrink-0"
+                      :class="statusIndicatorStyle(operation.status).dot"
+                      aria-hidden="true"
+                    />
+                    {{ statusLabel(operation.status, operation.nextAttemptAt) }}
+                  </span>
                 </td>
                 <td class="p-3 text-xs">
                   {{ formatDate(operation.scheduledFor ?? operation.nextAttemptAt) }}

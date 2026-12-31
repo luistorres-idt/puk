@@ -1,4 +1,11 @@
-import type { SyncStatus, UpdateTechnicalReportSyncSchedule } from '@puk/contracts';
+import type {
+  DispatchNonInvoicingPayoutResult,
+  NonInvoicingPayoutBatchDetail,
+  NonInvoicingPayoutBatchSummary,
+  NonInvoicingPayoutSummary,
+  SyncStatus,
+  UpdateTechnicalReportSyncSchedule,
+} from '@puk/contracts';
 
 import { api } from '@/shared/http/client.js';
 
@@ -80,4 +87,58 @@ export async function dispatchTechnicianReports(): Promise<DispatchTechnicianRep
     '/sync/technician-reports/dispatch',
   );
   return response.data.data;
+}
+
+export async function fetchNonInvoicingPayoutSummary(): Promise<NonInvoicingPayoutSummary> {
+  const response = await api.get<ApiResponse<NonInvoicingPayoutSummary>>(
+    '/non-invoicing-payouts/summary',
+  );
+  return response.data.data;
+}
+
+export async function fetchNonInvoicingPayoutBatches(): Promise<NonInvoicingPayoutBatchSummary[]> {
+  const response = await api.get<ApiResponse<NonInvoicingPayoutBatchSummary[]>>(
+    '/non-invoicing-payouts/batches',
+  );
+  return response.data.data;
+}
+
+export async function fetchNonInvoicingPayoutBatchDetail(
+  id: string,
+): Promise<NonInvoicingPayoutBatchDetail> {
+  const response = await api.get<ApiResponse<NonInvoicingPayoutBatchDetail>>(
+    `/non-invoicing-payouts/batches/${id}`,
+  );
+  return response.data.data;
+}
+
+export async function dispatchNonInvoicingPayout(): Promise<DispatchNonInvoicingPayoutResult> {
+  const response = await api.post<ApiResponse<DispatchNonInvoicingPayoutResult>>(
+    '/non-invoicing-payouts/dispatch',
+  );
+  return response.data.data;
+}
+
+export async function retryNonInvoicingPayoutBatch(
+  id: string,
+): Promise<DispatchNonInvoicingPayoutResult> {
+  const response = await api.post<ApiResponse<DispatchNonInvoicingPayoutResult>>(
+    `/non-invoicing-payouts/batches/${id}/retry`,
+  );
+  return response.data.data;
+}
+
+export async function downloadNonInvoicingPayoutExcel(id: string): Promise<{
+  blob: Blob;
+  fileName: string;
+}> {
+  const response = await api.get<Blob>(`/non-invoicing-payouts/batches/${id}/excel`, {
+    responseType: 'blob',
+  });
+  const disposition = response.headers['content-disposition'] as string | undefined;
+  const match = disposition?.match(/filename="?([^"]+)"?/i);
+  return {
+    blob: response.data,
+    fileName: match?.[1] ?? `cuenta-consolidada-${id}.xlsx`,
+  };
 }

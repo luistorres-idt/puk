@@ -245,6 +245,7 @@ describe('technician selection', () => {
         where: { id: 'existing-uuid-1' },
         data: expect.objectContaining({
           name: 'Juan Perez',
+          issuesInvoice: true,
           active: true,
         }),
       }),

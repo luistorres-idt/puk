@@ -143,6 +143,9 @@ describe('OrderPricingService', () => {
     expect(result.pricingBaseCost?.toFixed(2)).toBe('800.00');
     expect(result.pricingTravelExpenses?.toFixed(2)).toBe('350.00');
     expect(result.pricingTotal?.toFixed(2)).toBe('1150.00');
+    expect(result.pricingIvaRate?.toFixed(4)).toBe('0.1600');
+    expect(result.pricingIvaAmount?.toFixed(2)).toBe('184.00');
+    expect(result.pricingTotalWithIva?.toFixed(2)).toBe('1334.00');
     expect(result.pricingBreakdown).toBeDefined();
 
     expect(enqueuedAudits).toHaveLength(1);
@@ -204,6 +207,27 @@ describe('OrderPricingService', () => {
 
     expect(mockPrisma.$transaction).not.toHaveBeenCalled();
     expect(getNextScheduledAt).not.toHaveBeenCalled();
+    expect(enqueuedAudits).toHaveLength(0);
+    expect(enqueuedOutbox).toHaveLength(0);
+  });
+
+  it('rejects pricing updates with 409 when technician invoice has already been sent', async () => {
+    mockPrisma.order.findUnique.mockResolvedValue({
+      ...baseOrder,
+      status: OrderStatus.COMPLETED,
+      technicianInvoice: { id: 'inv-1', emailStatus: 'SENT' },
+    });
+
+    await expect(
+      service.updateOrderPricing('admin-1', baseOrder.id, {
+        rates: { INSTALLATION: '900.00' },
+      }),
+    ).rejects.toMatchObject({
+      code: 'ORDER_PRICING_LOCKED_BY_SENT_INVOICE',
+      status: 409,
+    });
+
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
     expect(enqueuedAudits).toHaveLength(0);
     expect(enqueuedOutbox).toHaveLength(0);
   });

@@ -6,6 +6,7 @@ import {
   type OrderAdministrationDetail,
   type OrderExecutionDetail,
   type OrderListQuery,
+  type TechnicianInvoiceBadgeStatus,
 } from '@puk/contracts';
 import * as v from 'valibot';
 import {
@@ -14,7 +15,7 @@ import {
   isSharedAccessStatus,
 } from '../../auth/order-access-policy.js';
 import type { PrismaClient } from '../../generated/prisma/client.js';
-import { OrderStatus, type Prisma } from '../../generated/prisma/client.js';
+import { OrderStatus, Prisma } from '../../generated/prisma/client.js';
 import { AppError } from '../../shared/errors.js';
 import {
   administrationOrderSelect,
@@ -41,6 +42,98 @@ const orderListSelect = {
   rescheduledOrder: { select: { id: true, folio: true, status: true } },
   _count: { select: { units: true } },
 } satisfies Prisma.OrderSelect;
+
+const adminOrderListSelect = {
+  ...orderListSelect,
+  completedAt: true,
+  pricingTotal: true,
+  pricingVersion: true,
+  technician: { select: { id: true, name: true, issuesInvoice: true } },
+  technicianInvoice: {
+    select: {
+      validationStatus: true,
+      emailStatus: true,
+      paymentStatus: true,
+      expectedPricingVersion: true,
+    },
+  },
+  nonInvoicingPayoutItem: {
+    select: {
+      batch: {
+        select: {
+          emailStatus: true,
+        },
+      },
+    },
+  },
+} satisfies Prisma.OrderSelect;
+
+type AdminOrderListRow = Prisma.OrderGetPayload<{ select: typeof adminOrderListSelect }>;
+
+export function resolveTechnicianInvoiceBadge(
+  order: Pick<
+    AdminOrderListRow,
+    'status' | 'pricingTotal' | 'pricingVersion' | 'technicianInvoice'
+  > & {
+    completedAt?: Date | null;
+    scheduledAt?: Date | null;
+    technician?: { issuesInvoice?: boolean } | null;
+    nonInvoicingPayoutItem?: { batch: { emailStatus: string } } | null;
+  },
+  enabledFrom: Date | null = null,
+): TechnicianInvoiceBadgeStatus | null {
+  if (order.status !== OrderStatus.COMPLETED && order.status !== OrderStatus.FAILED_APPOINTMENT) {
+    return null;
+  }
+  if (
+    order.pricingTotal === null ||
+    order.pricingTotal === undefined ||
+    !new Prisma.Decimal(order.pricingTotal).greaterThan(0)
+  ) {
+    return null;
+  }
+  const payoutItem = order.nonInvoicingPayoutItem;
+  if (payoutItem) {
+    if (payoutItem.batch.emailStatus === 'SENT') {
+      return 'CONSOLIDATED_SENT';
+    }
+    if (payoutItem.batch.emailStatus === 'FAILED') {
+      return 'CONSOLIDATED_FAILED';
+    }
+    return 'CONSOLIDATED_PENDING';
+  }
+  const invoice = order.technicianInvoice;
+  if (invoice) {
+    if (invoice.emailStatus === 'SENT') {
+      return invoice.paymentStatus === 'PAID' ? 'PAID' : 'AWAITING_PAYMENT';
+    }
+    if (invoice.emailStatus === 'FAILED') {
+      return 'FAILED';
+    }
+    if (
+      invoice.validationStatus === 'VALIDATED' &&
+      invoice.expectedPricingVersion !== null &&
+      invoice.expectedPricingVersion !== (order.pricingVersion ?? 1)
+    ) {
+      return 'STALE';
+    }
+    if (invoice.validationStatus === 'VALIDATED') {
+      return 'VALIDATED';
+    }
+    if (invoice.validationStatus === 'MISMATCH') {
+      return 'MISMATCH';
+    }
+    return 'PENDING_REVIEW';
+  }
+  if (order.technician && order.technician.issuesInvoice === false) {
+    const effectiveDate = order.completedAt ?? order.scheduledAt;
+    if (enabledFrom && effectiveDate && effectiveDate.getTime() < enabledFrom.getTime()) {
+      return null;
+    }
+    return 'CONSOLIDATED_PENDING';
+  }
+  return 'MISSING';
+}
 
 export class OrdersQueryService {
   public constructor(private readonly prisma: PrismaClient) {}
@@ -125,6 +218,69 @@ export class OrdersQueryService {
       });
     }
 
+    let nonInvoicingPayoutEnabledFrom: Date | null = null;
+    if (actor.role === 'ADMIN' && this.prisma.technicalReportSyncSchedule?.findUnique) {
+      const schedule = await this.prisma.technicalReportSyncSchedule.findUnique({
+        where: { id: 'technical-report' },
+        select: { nonInvoicingPayoutEnabledFrom: true },
+      });
+      nonInvoicingPayoutEnabledFrom = schedule?.nonInvoicingPayoutEnabledFrom ?? null;
+    }
+
+    if (actor.role === 'ADMIN' && query.technicianInvoiceFilter) {
+      if (query.technicianInvoiceFilter === 'MISSING') {
+        filters.push({
+          status: { in: [OrderStatus.COMPLETED, OrderStatus.FAILED_APPOINTMENT] },
+          pricingTotal: { gt: 0 },
+          technicianInvoice: { is: null },
+          nonInvoicingPayoutItem: { is: null },
+          technician: { is: { issuesInvoice: true } },
+        });
+      } else if (query.technicianInvoiceFilter === 'IN_PROGRESS') {
+        filters.push({
+          status: { in: [OrderStatus.COMPLETED, OrderStatus.FAILED_APPOINTMENT] },
+          pricingTotal: { gt: 0 },
+          technicianInvoice: { is: { emailStatus: { not: 'SENT' } } },
+        });
+      } else if (query.technicianInvoiceFilter === 'SENT') {
+        filters.push({
+          technicianInvoice: { is: { emailStatus: 'SENT' } },
+        });
+      } else if (query.technicianInvoiceFilter === 'AWAITING_PAYMENT') {
+        filters.push({
+          technicianInvoice: { is: { emailStatus: 'SENT', paymentStatus: 'PENDING_PAYMENT' } },
+        });
+      } else if (query.technicianInvoiceFilter === 'PAID') {
+        filters.push({
+          technicianInvoice: { is: { emailStatus: 'SENT', paymentStatus: 'PAID' } },
+        });
+      } else if (query.technicianInvoiceFilter === 'CONSOLIDATED_PENDING') {
+        const unbatchedFilter: Prisma.OrderWhereInput = nonInvoicingPayoutEnabledFrom
+          ? {
+              nonInvoicingPayoutItem: { is: null },
+              OR: [
+                { completedAt: { gte: nonInvoicingPayoutEnabledFrom } },
+                { completedAt: null, scheduledAt: { gte: nonInvoicingPayoutEnabledFrom } },
+              ],
+            }
+          : { nonInvoicingPayoutItem: { is: null } };
+        filters.push({
+          status: { in: [OrderStatus.COMPLETED, OrderStatus.FAILED_APPOINTMENT] },
+          pricingTotal: { gt: 0 },
+          technicianInvoice: { is: null },
+          technician: { is: { issuesInvoice: false } },
+          OR: [
+            unbatchedFilter,
+            { nonInvoicingPayoutItem: { is: { batch: { emailStatus: { not: 'SENT' } } } } },
+          ],
+        });
+      } else if (query.technicianInvoiceFilter === 'CONSOLIDATED_SENT') {
+        filters.push({
+          nonInvoicingPayoutItem: { is: { batch: { emailStatus: 'SENT' } } },
+        });
+      }
+    }
+
     if (from !== undefined || to !== undefined) {
       where.scheduledAt = {};
       if (from !== undefined) where.scheduledAt.gte = from;
@@ -140,6 +296,50 @@ export class OrdersQueryService {
     const sortDirection = query.sortOrder ?? 'desc';
     orderBy[sortField] = sortDirection;
 
+    const pagination = {
+      page,
+      pageSize,
+      total: 0,
+      totalPages: 0,
+    };
+
+    if (actor.role === 'ADMIN') {
+      const [total, orders] = await Promise.all([
+        this.prisma.order.count({ where }),
+        this.prisma.order.findMany({
+          where,
+          orderBy,
+          skip,
+          take: pageSize,
+          select: adminOrderListSelect,
+        }),
+      ]);
+
+      return {
+        data: orders.map((order) => ({
+          id: order.id,
+          folio: order.folio,
+          status: order.status,
+          serviceType: order.serviceType,
+          clientNameSnapshot: order.clientNameSnapshot,
+          scheduledAt: order.scheduledAt,
+          failedAppointmentResolution: order.failedAppointmentResolution,
+          technician: order.technician,
+          rescheduledOrder: order.rescheduledOrder,
+          _count: order._count,
+          technicianInvoiceBadge: resolveTechnicianInvoiceBadge(
+            order,
+            nonInvoicingPayoutEnabledFrom,
+          ),
+        })),
+        pagination: {
+          ...pagination,
+          total,
+          totalPages: Math.ceil(total / pageSize),
+        },
+      };
+    }
+
     const [total, orders] = await Promise.all([
       this.prisma.order.count({ where }),
       this.prisma.order.findMany({
@@ -154,8 +354,7 @@ export class OrdersQueryService {
     return {
       data: orders,
       pagination: {
-        page,
-        pageSize,
+        ...pagination,
         total,
         totalPages: Math.ceil(total / pageSize),
       },

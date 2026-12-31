@@ -19,11 +19,14 @@ import { ExecutionService } from './modules/execution/index.js';
 import { GoogleDriveClient } from './integrations/google-drive/google-drive.client.js';
 import { DriveFolderResolver } from './integrations/google-drive/drive-folder-resolver.js';
 import { GmailClient } from './integrations/gmail/gmail.client.js';
+import { SatCfdiSoapClient } from './integrations/sat/sat-cfdi.client.js';
 import {
   ReportsService,
   ReportEmailService,
   TechnicianReportEmailService,
 } from './modules/reports/index.js';
+import { TechnicianInvoiceService } from './modules/technician-invoices/index.js';
+import { NonInvoicingPayoutService } from './modules/non-invoicing-payouts/index.js';
 import { SharedTechnicianAccessService } from './modules/shared-technician-access/index.js';
 import { TechniciansService } from './modules/technicians/index.js';
 import { CircuitBreaker, CircuitBreakerSheetsPort } from './resilience/index.js';
@@ -105,9 +108,6 @@ const technicalReportSyncSchedule = new TechnicalReportSyncScheduleService(prism
   syncWeekday: environment.TECHNICAL_REPORT_SYNC_WEEKDAY,
   timeZone: environment.TECHNICAL_REPORT_SYNC_TIMEZONE,
 });
-const orderPricingService = new OrderPricingService(prisma, {
-  technicalReportScheduling: technicalReportSyncSchedule,
-});
 await technicalReportSyncSchedule.scheduleUnplannedOperations();
 
 const syncInterval = setInterval(() => {
@@ -144,14 +144,43 @@ const gmailSender =
       })
     : undefined;
 const reportEmailService = new ReportEmailService(prisma, reportsService, gmailSender);
+const satCfdiVerifier = new SatCfdiSoapClient({
+  timeoutMs: environment.SAT_VERIFY_TIMEOUT_MS,
+});
+const technicianInvoiceService = new TechnicianInvoiceService(prisma, technicalReportSyncSchedule, {
+  ...(driveStorage ? { drive: driveStorage } : {}),
+  ...(gmailSender ? { sender: gmailSender } : {}),
+  satVerifier: satCfdiVerifier,
+  expectedRecipientRfc: environment.SAT_EXPECTED_RECIPIENT_RFC ?? null,
+});
 const technicianReportEmailService = new TechnicianReportEmailService(
   prisma,
   technicalReportSyncSchedule,
   gmailSender,
 );
+const nonInvoicingPayoutService = new NonInvoicingPayoutService(
+  prisma,
+  technicalReportSyncSchedule,
+  gmailSender,
+);
+const orderPricingService = new OrderPricingService(prisma, {
+  technicalReportScheduling: technicalReportSyncSchedule,
+  nonInvoicingPayoutTrigger: nonInvoicingPayoutService,
+});
 const technicianReportEmailInterval = setInterval(() => {
   technicianReportEmailService.processScheduledDispatch().catch((error) => {
     logger.error('Falló el despacho automático de reportes semanales a administración', { error });
+  });
+  nonInvoicingPayoutService.processScheduledCutoffDispatch().catch((error) => {
+    logger.error('Falló el corte programado de la cuenta consolidada sin factura', { error });
+  });
+  nonInvoicingPayoutService.evaluateThresholdDispatch().catch((error) => {
+    logger.error('Falló la evaluación periódica del límite sin factura', { error });
+  });
+  technicianInvoiceService.processDailyPaymentReminders().catch((error) => {
+    logger.error('Falló el envío de recordatorios diarios de facturas pendientes de pago', {
+      error,
+    });
   });
 }, environment.OUTBOX_POLL_INTERVAL_MS);
 technicianReportEmailInterval.unref();
@@ -171,6 +200,7 @@ const executionService = new ExecutionService(prisma, {
   maxSignatureBytes: environment.MAX_SIGNATURE_BYTES,
   reportGeneration: reportsService,
   technicalReportScheduling: technicalReportSyncSchedule,
+  nonInvoicingPayoutTrigger: nonInvoicingPayoutService,
 });
 
 const server = createApp({
@@ -180,6 +210,7 @@ const server = createApp({
     syncService,
     technicalReportSyncSchedule,
     technicianReportEmailService,
+    nonInvoicingPayoutService,
     minimumPasswordLength: environment.MIN_PASSWORD_LENGTH,
   },
   allowedOrigins: [environment.APP_ORIGIN],
@@ -207,6 +238,8 @@ const server = createApp({
   executionService,
   reportsService,
   reportEmailService,
+  technicianInvoiceService,
+  nonInvoicingPayoutService,
   sharedTechnicianAccessService,
   dependencyCheck: async () => {
     try {

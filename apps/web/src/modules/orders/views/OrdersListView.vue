@@ -11,16 +11,24 @@ import {
   NPagination,
   NSelect,
   NSpin,
-  NTag,
   useMessage,
 } from 'naive-ui';
 import {
   ORDER_SERVICE_LABELS,
   OrderServiceTypeSchema,
+  TechnicianInvoiceFilterSchema,
   type OrderStatus,
   type OrderServiceType,
+  type TechnicianInvoiceFilter,
 } from '@puk/contracts';
-import { formatOrderStatus, formatServiceType, orderStatusTagType } from '../formatters.js';
+import {
+  formatDateTimeMx,
+  formatOrderStatus,
+  formatServiceType,
+  formatTechnicianInvoiceBadge,
+  orderStatusIndicatorStyle,
+  technicianInvoiceIndicatorStyle,
+} from '../formatters.js';
 import DeleteOrderModal from '../components/DeleteOrderModal.vue';
 import { useDeleteOrder } from '../composables/useDeleteOrder.js';
 import AppLayout from '@/shared/layouts/AppLayout.vue';
@@ -38,6 +46,11 @@ const statusFilter = ref<string>(typeof route.query.status === 'string' ? route.
 const serviceTypeFilter = ref<OrderServiceType | ''>(
   OrderServiceTypeSchema.options.find((type) => type === route.query.serviceType) ?? '',
 );
+const technicianInvoiceFilter = ref<TechnicianInvoiceFilter | ''>(
+  TechnicianInvoiceFilterSchema.options.find((value) => value === route.query.technicianInvoice) ??
+    '',
+);
+const isAdmin = computed(() => session.user?.role === 'ADMIN');
 const page = ref<number>(
   typeof route.query.page === 'string' && !isNaN(Number(route.query.page))
     ? Math.max(1, Number(route.query.page))
@@ -49,6 +62,8 @@ const queryParams = computed(() => ({
   search: debouncedSearch.value ? debouncedSearch.value.trim() : undefined,
   status: statusFilter.value ? (statusFilter.value as OrderStatus) : undefined,
   serviceType: serviceTypeFilter.value || undefined,
+  technicianInvoiceFilter:
+    isAdmin.value && technicianInvoiceFilter.value ? technicianInvoiceFilter.value : undefined,
   page: page.value,
   pageSize,
 }));
@@ -79,6 +94,9 @@ function updateUrlQuery() {
   if (search.value.trim()) query.search = search.value.trim();
   if (statusFilter.value) query.status = statusFilter.value;
   if (serviceTypeFilter.value) query.serviceType = serviceTypeFilter.value;
+  if (isAdmin.value && technicianInvoiceFilter.value) {
+    query.technicianInvoice = technicianInvoiceFilter.value;
+  }
   if (page.value > 1) query.page = String(page.value);
 
   router.replace({ query });
@@ -92,6 +110,9 @@ watch(
     const queryStatus = typeof newQuery.status === 'string' ? newQuery.status : '';
     const queryServiceType =
       OrderServiceTypeSchema.options.find((type) => type === newQuery.serviceType) ?? '';
+    const queryTechnicianInvoice =
+      TechnicianInvoiceFilterSchema.options.find((value) => value === newQuery.technicianInvoice) ??
+      '';
     const queryPage =
       typeof newQuery.page === 'string' && !isNaN(Number(newQuery.page))
         ? Math.max(1, Number(newQuery.page))
@@ -100,6 +121,9 @@ watch(
     if (querySearch !== search.value) search.value = querySearch;
     if (queryStatus !== statusFilter.value) statusFilter.value = queryStatus;
     if (queryServiceType !== serviceTypeFilter.value) serviceTypeFilter.value = queryServiceType;
+    if (queryTechnicianInvoice !== technicianInvoiceFilter.value) {
+      technicianInvoiceFilter.value = queryTechnicianInvoice;
+    }
     if (queryPage !== page.value) page.value = queryPage;
   },
 );
@@ -121,9 +145,21 @@ function resetFilters() {
   search.value = '';
   statusFilter.value = '';
   serviceTypeFilter.value = '';
+  technicianInvoiceFilter.value = '';
   page.value = 1;
   updateUrlQuery();
 }
+
+const technicianInvoiceOptions = [
+  { label: 'Todas', value: '' },
+  { label: 'Factura pendiente', value: 'MISSING' },
+  { label: 'Por validar / Lista para enviar', value: 'IN_PROGRESS' },
+  { label: 'Esperando comprobante', value: 'AWAITING_PAYMENT' },
+  { label: 'Pagada', value: 'PAID' },
+  { label: 'Factura enviada (todas)', value: 'SENT' },
+  { label: 'Cuenta por pagar', value: 'CONSOLIDATED_PENDING' },
+  { label: 'Cuenta enviada', value: 'CONSOLIDATED_SENT' },
+];
 
 const statusOptions = [
   { label: 'Todos los estados', value: '' },
@@ -136,7 +172,7 @@ const statusOptions = [
   { label: 'Cancelada', value: 'CANCELLED' },
 ];
 
-const statusColor = orderStatusTagType;
+const statusStyle = orderStatusIndicatorStyle;
 const serviceTypeOptions = [
   { label: 'Todos los servicios', value: '' },
   ...OrderServiceTypeSchema.options.map((value) => ({ label: ORDER_SERVICE_LABELS[value], value })),
@@ -156,13 +192,6 @@ const serviceTypeOptions = [
           <h1 class="text-2xl font-bold text-slate-800">
             {{ session.user?.role === 'ADMIN' ? 'Órdenes de Servicio' : 'Mis Órdenes de Servicio' }}
           </h1>
-          <p class="text-sm text-slate-500">
-            {{
-              session.user?.role === 'ADMIN'
-                ? 'Gestión administrativa, seguimiento y sincronización vehicular'
-                : 'Lista de servicios vehiculares asignados para ejecución'
-            }}
-          </p>
         </div>
 
         <n-button
@@ -176,8 +205,11 @@ const serviceTypeOptions = [
       </div>
 
       <!-- Filters Card -->
-      <n-card data-tour="order-filters" class="shadow-sm">
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <n-card data-tour="order-filters">
+        <div
+          class="grid grid-cols-1 sm:grid-cols-2 gap-4"
+          :class="isAdmin ? 'lg:grid-cols-5' : 'lg:grid-cols-4'"
+        >
           <div>
             <label class="block text-xs font-medium text-slate-600 mb-1">Buscar</label>
             <n-input
@@ -188,7 +220,7 @@ const serviceTypeOptions = [
             />
           </div>
           <div>
-            <label class="block text-xs font-medium text-slate-600 mb-1">Filtrar por Estado</label>
+            <label class="block text-xs font-medium text-slate-600 mb-1">Estado</label>
             <n-select
               v-model:value="statusFilter"
               :options="statusOptions"
@@ -196,12 +228,20 @@ const serviceTypeOptions = [
             />
           </div>
           <div>
-            <label class="block text-xs font-medium text-slate-600 mb-1"
-              >Filtrar por Servicio</label
-            >
+            <label class="block text-xs font-medium text-slate-600 mb-1">Servicio</label>
             <n-select
               v-model:value="serviceTypeFilter"
               :options="serviceTypeOptions"
+              @update:value="onFilterChange"
+            />
+          </div>
+          <div v-if="isAdmin">
+            <label class="block text-xs font-medium text-slate-600 mb-1">
+              Pago / Factura técnico
+            </label>
+            <n-select
+              v-model:value="technicianInvoiceFilter"
+              :options="technicianInvoiceOptions"
               @update:value="onFilterChange"
             />
           </div>
@@ -230,7 +270,7 @@ const serviceTypeOptions = [
         <n-empty description="No se encontraron órdenes con los filtros seleccionados.">
           <template #extra>
             <n-button
-              v-if="search || statusFilter || serviceTypeFilter"
+              v-if="search || statusFilter || serviceTypeFilter || technicianInvoiceFilter"
               size="small"
               secondary
               @click="resetFilters"
@@ -256,20 +296,28 @@ const serviceTypeOptions = [
         >
           <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
             <div>
-              <div class="flex flex-wrap items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2.5">
                 <span class="font-mono font-bold text-indigo-700 text-base">{{ order.folio }}</span>
-                <n-tag size="small" :type="statusColor(order.status)">
+                <span
+                  class="inline-flex items-center gap-1.5 text-xs"
+                  :class="statusStyle(order.status).text"
+                >
+                  <span
+                    class="h-1.5 w-1.5 rounded-full shrink-0"
+                    :class="statusStyle(order.status).dot"
+                    aria-hidden="true"
+                  />
                   {{ formatOrderStatus(order.status) }}
-                </n-tag>
+                </span>
                 <template v-if="order.status === 'FAILED_APPOINTMENT'">
-                  <n-tag
-                    size="small"
-                    :type="
+                  <span
+                    class="text-xs font-medium"
+                    :class="
                       order.failedAppointmentResolution === 'RESCHEDULED'
-                        ? 'info'
+                        ? 'text-blue-700'
                         : order.failedAppointmentResolution === 'CANCELLED'
-                          ? 'default'
-                          : 'warning'
+                          ? 'text-slate-500'
+                          : 'text-amber-700'
                     "
                   >
                     {{
@@ -279,7 +327,7 @@ const serviceTypeOptions = [
                           ? 'Cancelada'
                           : 'Pendiente'
                     }}
-                  </n-tag>
+                  </span>
                   <router-link
                     v-if="
                       order.failedAppointmentResolution === 'RESCHEDULED' && order.rescheduledOrder
@@ -298,13 +346,32 @@ const serviceTypeOptions = [
               <p class="text-base font-semibold text-slate-800 mt-1">
                 {{ order.clientNameSnapshot }}
               </p>
-              <p class="text-xs text-slate-500">
-                Técnico:
-                <span class="font-medium text-slate-700">{{
-                  order.technician?.name || 'Sin asignar'
-                }}</span>
-                &bull; Unidades:
-                <span class="font-medium text-slate-700">{{ order._count?.units ?? 0 }}</span>
+              <p class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+                <span>
+                  Técnico:
+                  <span class="font-medium text-slate-700">{{
+                    order.technician?.name || 'Sin asignar'
+                  }}</span>
+                </span>
+                <span aria-hidden="true">&bull;</span>
+                <span>
+                  Unidades:
+                  <span class="font-medium text-slate-700">{{ order._count?.units ?? 0 }}</span>
+                </span>
+                <template v-if="isAdmin && order.technicianInvoiceBadge">
+                  <span
+                    class="inline-flex items-center gap-1.5 border-l border-slate-200 pl-2.5"
+                    :class="technicianInvoiceIndicatorStyle(order.technicianInvoiceBadge).text"
+                  >
+                    <span
+                      v-if="technicianInvoiceIndicatorStyle(order.technicianInvoiceBadge).dot"
+                      class="h-1.5 w-1.5 rounded-full shrink-0"
+                      :class="technicianInvoiceIndicatorStyle(order.technicianInvoiceBadge).dot"
+                      aria-hidden="true"
+                    />
+                    {{ formatTechnicianInvoiceBadge(order.technicianInvoiceBadge) }}
+                  </span>
+                </template>
               </p>
             </div>
 
@@ -314,16 +381,10 @@ const serviceTypeOptions = [
               <div class="text-left sm:text-right">
                 <span class="text-xs text-slate-400 block">Programado para</span>
                 <span class="text-sm font-medium text-slate-700">
-                  {{ new Date(order.scheduledAt).toLocaleDateString() }}
-                  {{
-                    new Date(order.scheduledAt).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })
-                  }}
+                  {{ formatDateTimeMx(order.scheduledAt) }}
                 </span>
               </div>
-              <div class="flex items-center gap-2">
+              <div class="flex items-center gap-1">
                 <n-button
                   v-if="session.user?.role === 'TECHNICIAN'"
                   size="small"
@@ -337,14 +398,14 @@ const serviceTypeOptions = [
                     v-if="deleteOrder.canDeleteOrder(order.status, session.user?.role)"
                     size="small"
                     type="error"
-                    secondary
+                    quaternary
                     @click.stop="deleteOrder.open(order)"
                   >
                     Eliminar
                   </n-button>
                   <n-button
                     size="small"
-                    secondary
+                    quaternary
                     @click.stop="router.push(`/orders/${order.id}`)"
                   >
                     Detalle →

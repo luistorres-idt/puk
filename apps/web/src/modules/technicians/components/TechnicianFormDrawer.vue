@@ -10,7 +10,11 @@ import {
   NTabPane,
   NTabs,
 } from 'naive-ui';
-import type { CreateTechnician, UpdateTechnician } from '@puk/contracts';
+import {
+  doesTechnicianIssueInvoice,
+  type CreateTechnician,
+  type UpdateTechnician,
+} from '@puk/contracts';
 
 import type { Technician } from '../api.js';
 
@@ -114,6 +118,7 @@ watch(
 
 const isEditing = computed(() => props.technician !== null);
 const canSubmit = computed(() => form.name.trim().length > 0);
+const issuesInvoiceClassification = computed(() => doesTechnicianIssueInvoice(form.invoice));
 
 const rateFields: ReadonlyArray<{
   key: keyof Pick<
@@ -243,9 +248,6 @@ function handleSubmit(): void {
 
         <n-tab-pane name="rates" tab="Tarifas">
           <div class="space-y-3 pt-2">
-            <p class="text-xs text-slate-500">
-              Todos los montos son opcionales. Déjalos vacíos si no aplican para este técnico.
-            </p>
             <div class="grid gap-3 sm:grid-cols-2">
               <div v-for="field in rateFields" :key="field.key">
                 <label class="mb-1 block text-xs font-medium text-slate-500">
@@ -254,6 +256,7 @@ function handleSubmit(): void {
                 <n-input-number
                   v-model:value="form[field.key]"
                   class="w-full"
+                  :show-button="false"
                   :min="0"
                   :precision="2"
                   placeholder="0.00"
@@ -279,6 +282,25 @@ function handleSubmit(): void {
             <div>
               <label class="mb-1 block text-xs font-medium text-slate-500">Factura</label>
               <n-input v-model:value="form.invoice" placeholder="Sí / No / Esquema" clearable />
+              <p
+                class="mt-1.5 inline-flex items-center gap-1.5 text-xs"
+                :class="
+                  issuesInvoiceClassification
+                    ? 'text-blue-700 font-medium'
+                    : 'text-slate-600'
+                "
+              >
+                <span
+                  class="h-1.5 w-1.5 rounded-full shrink-0"
+                  :class="issuesInvoiceClassification ? 'bg-blue-500' : 'bg-slate-400'"
+                  aria-hidden="true"
+                />
+                {{
+                  issuesInvoiceClassification
+                    ? 'Requiere factura PDF (+16% IVA)'
+                    : 'Entra en cuenta consolidada (sin factura)'
+                }}
+              </p>
             </div>
             <div>
               <label class="mb-1 block text-xs font-medium text-slate-500">Datos fiscales</label>
